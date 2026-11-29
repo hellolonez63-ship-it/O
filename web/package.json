@@ -9,7 +9,7 @@
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
     "verify": "tsx scripts/verify-rx3.ts",
-    "deploy:cf": "npm run build && npx wrangler pages deploy dist"
+    "deploy:cf": "npm run build && npx wrangler deploy"
   },
   "dependencies": {
     "jszip": "^3.10.1",

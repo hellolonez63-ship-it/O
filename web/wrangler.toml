@@ -1,6 +1,9 @@
-# Cloudflare Pages configuration
-# Deploy via GitHub integration (Root directory: web, Build: npm run build, Output: dist)
-# or CLI: cd web && npx wrangler pages deploy dist
+# Cloudflare Workers Static Assets configuration
+# Deploy via GitHub integration (Root directory: web, Build: npm run build, Deploy: npx wrangler deploy)
+# or CLI: cd web && npm run deploy:cf
 name = "fifa16-rx3-studio"
 compatibility_date = "2026-01-01"
-pages_build_output_dir = "dist"
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
