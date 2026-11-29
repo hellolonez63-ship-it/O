@@ -1,0 +1,57 @@
+name: Build FIFA 16 RX3 (Windows)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-rx3:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository files
+        uses: actions/checkout@v4
+
+      - name: Clone FIFA-3D-Importer-Exporter
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
+          $addonDir = "FIFA-3D-Importer-Exporter\fifa_tools"
+          $libsTar = "$addonDir\libs\FIFA3D_Libs.tar.gz"
+          if (Test-Path $libsTar) {
+            tar -xzf $libsTar -C $addonDir
+          }
+
+      - name: Install Blender and pythonnet
+        shell: pwsh
+        run: |
+          $blenderVer = "3.6.13"
+          $zipPath = "$env:RUNNER_TEMP\blender.zip"
+          Invoke-WebRequest -Uri "https://download.blender.org/release/Blender3.6/blender-$blenderVer-windows-x64.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\blender_dir" -Force
+          $blenderRoot = Get-ChildItem "$env:RUNNER_TEMP\blender_dir" | Select-Object -First 1
+          $pyExe = Get-ChildItem "$($blenderRoot.FullName)" -Filter "python.exe" -Recurse | Select-Object -First 1
+          & $pyExe.FullName -m ensurepip --upgrade
+          & $pyExe.FullName -m pip install --upgrade pip pythonnet
+          "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Inspect workspace and test Windows DLL loading
+        shell: pwsh
+        run: |
+          Get-ChildItem -Force
+          & $env:BLENDER_EXE --background --python-expr "
+          import sys, os, clr
+          libs_dir = os.path.abspath('FIFA-3D-Importer-Exporter/fifa_tools')
+          for dll in ['FIFALibrary_v22.06.29_x64.dll', 'SE7EN.dll', 'BCnEncoderNet45.dll']:
+              p = os.path.join(libs_dir, dll)
+              if os.path.exists(p):
+                  clr.AddReference(p)
+                  print('Loaded:', dll)
+          "
+
+      - name: Upload output artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fifa16-rx3-output
+          path: |
+            *.rx3
+            *.dds
+            *.obj
