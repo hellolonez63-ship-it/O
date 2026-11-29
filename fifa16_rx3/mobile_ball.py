@@ -175,6 +175,134 @@ def read_model(path):
     return np.vstack(P), np.vstack(T), np.concatenate(I)
 
 
+# ---------------------------------------------------------------- glTF / GLB input
+_CT = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
+_NC = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def _node_matrix(node):
+    if "matrix" in node:
+        return np.array(node["matrix"], dtype=np.float64).reshape(4, 4).T
+    t = np.array(node.get("translation", [0, 0, 0]), dtype=np.float64)
+    x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+    r = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])
+    sc = np.array(node.get("scale", [1, 1, 1]), dtype=np.float64)
+    m = np.eye(4)
+    m[:3, :3] = r * sc
+    m[:3, 3] = t
+    return m
+
+
+def read_glb(path):
+    """Return positions, uvs, indices and {'color': PIL, 'normal': PIL|None}."""
+    import io
+    import json
+
+    d = open(path, "rb").read()
+    if d[:4] != b"glTF":
+        raise SystemExit(f"{path}: not a binary glTF (.glb)")
+    p = 12
+    j, binchunk = None, b""
+    while p < len(d):
+        ln, typ = struct.unpack("<I4s", d[p : p + 8])
+        if typ == b"JSON":
+            j = json.loads(d[p + 8 : p + 8 + ln])
+        elif typ == b"BIN\0":
+            binchunk = d[p + 8 : p + 8 + ln]
+        p += 8 + ln
+    if "KHR_draco_mesh_compression" in j.get("extensionsUsed", []):
+        raise SystemExit("mobile_ball: Draco-compressed glTF is not supported")
+
+    def view_bytes(vi):
+        bv = j["bufferViews"][vi]
+        if bv.get("buffer", 0) != 0:
+            raise SystemExit("mobile_ball: external glTF buffers are not supported")
+        o = bv.get("byteOffset", 0)
+        return binchunk[o : o + bv["byteLength"]], bv.get("byteStride")
+
+    def accessor(ai):
+        a = j["accessors"][ai]
+        dt = np.dtype(_CT[a["componentType"]])
+        nc = _NC[a["type"]]
+        raw, stride = view_bytes(a["bufferView"])
+        off = a.get("byteOffset", 0)
+        n = a["count"]
+        isz = dt.itemsize * nc
+        stride = stride or isz
+        buf = np.frombuffer(raw, np.uint8, count=(n - 1) * stride + isz, offset=off)
+        if stride == isz:
+            arr = buf.view(dt).reshape(n, nc)
+        else:
+            arr = np.lib.stride_tricks.as_strided(buf, (n, isz), (stride, 1)).copy().view(dt).reshape(n, nc)
+        arr = arr.astype(np.float64)
+        if a.get("normalized"):
+            arr /= float(np.iinfo(dt).max)
+        return arr
+
+    def image(tex_index):
+        img = j["images"][j["textures"][tex_index]["source"]]
+        if "bufferView" not in img:
+            raise SystemExit("mobile_ball: external glTF images are not supported")
+        raw, _ = view_bytes(img["bufferView"])
+        return Image.open(io.BytesIO(raw))
+
+    P, T, I, mats = [], [], [], []
+    base = 0
+
+    def walk(ni, parent):
+        nonlocal base
+        node = j["nodes"][ni]
+        m = parent @ _node_matrix(node)
+        if "mesh" in node:
+            for prim in j["meshes"][node["mesh"]]["primitives"]:
+                if prim.get("mode", 4) != 4:
+                    continue
+                pos = accessor(prim["attributes"]["POSITION"])
+                if "TEXCOORD_0" not in prim["attributes"]:
+                    raise SystemExit("mobile_ball: mesh has no UVs (TEXCOORD_0)")
+                uv = accessor(prim["attributes"]["TEXCOORD_0"])
+                idx = accessor(prim["indices"]).reshape(-1).astype(np.int64) if "indices" in prim else np.arange(len(pos))
+                pos = pos @ m[:3, :3].T + m[:3, 3]
+                if np.linalg.det(m[:3, :3]) < 0:
+                    idx = idx.reshape(-1, 3)[:, [0, 2, 1]].reshape(-1)
+                P.append(pos)
+                T.append(uv)
+                I.append(idx + base)
+                mats.append(prim.get("material"))
+                base += len(pos)
+        for c in node.get("children", []):
+            walk(c, m)
+
+    scene = j["scenes"][j.get("scene", 0)]
+    for ni in scene["nodes"]:
+        walk(ni, np.eye(4))
+    if not P:
+        raise SystemExit("mobile_ball: no triangle meshes in glTF")
+    used = [m for m in dict.fromkeys(mats) if m is not None]
+    if len(used) > 1:
+        print(f"mobile_ball: WARNING {len(used)} materials; using the first material's textures for the whole ball")
+    tex = {"color": None, "normal": None}
+    if used:
+        mat = j["materials"][used[0]]
+        pbr = mat.get("pbrMetallicRoughness", {})
+        if "baseColorTexture" in pbr:
+            tex["color"] = image(pbr["baseColorTexture"]["index"])
+        if "normalTexture" in mat:
+            tex["normal"] = image(mat["normalTexture"]["index"])
+        if tex["color"] is None and "baseColorFactor" in pbr:
+            c = tuple(int(round(255 * v)) for v in pbr["baseColorFactor"][:3]) + (255,)
+            tex["color"] = Image.new("RGBA", (4, 4), c)
+    if tex["color"] is None:
+        raise SystemExit("mobile_ball: glTF has no base colour texture")
+    print(f"mobile_ball: glTF {sum(len(x) for x in P)} verts, colour {tex['color'].size}, "
+          f"normal {'yes' if tex['normal'] is not None else 'no (flat)'}")
+    return np.vstack(P), np.vstack(T), np.concatenate(I), tex
+
+
 # ---------------------------------------------------------------- geometry
 def weld(pos, uv, idx):
     key = np.hstack([np.round(pos, 4), np.round(uv, 5)])
@@ -311,7 +439,8 @@ def build_textures(tex_levels):
 def load_texture(path, size, normal=False):
     if normal and not path:
         return Image.new("RGBA", (size, size), (128, 128, 255, 255))  # flat normal map
-    img = Image.open(path).convert("RGBA").resize((size, size), Image.LANCZOS)
+    img = path if isinstance(path, Image.Image) else Image.open(path)
+    img = img.convert("RGBA").resize((size, size), Image.LANCZOS)
     a = np.array(img)
     if normal:
         # PC FIFA normal maps keep only X/Y (blue = 0); the mobile stock maps
@@ -377,7 +506,12 @@ def selftest(model_path, tex_path):
 
 # ---------------------------------------------------------------- main
 def convert(model_rx3, color, normal, ball_id, out_dir, size=512, radius=STOCK_RADIUS):
-    pos, uv, idx = read_model(model_rx3)
+    if model_rx3.lower().endswith((".glb", ".gltf")):
+        pos, uv, idx, tex = read_glb(model_rx3)
+        color = color or tex["color"]
+        normal = normal or tex["normal"]
+    else:
+        pos, uv, idx = read_model(model_rx3)
     print(f"mobile_ball: source {len(pos)} verts, {len(idx) // 3} tris")
     pos, uv, idx = weld(pos, uv, idx)
     r = np.linalg.norm(pos, axis=1)
@@ -402,8 +536,9 @@ def convert(model_rx3, color, normal, ball_id, out_dir, size=512, radius=STOCK_R
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model-rx3", help="source ball RX3 (PC format from convert_ball.py)")
-    ap.add_argument("--color", help="colour texture (dds/png/jpg)")
+    ap.add_argument("--model-rx3", "--model", dest="model_rx3",
+                    help="source ball: .glb (textures read from it) or a PC-format RX3")
+    ap.add_argument("--color", help="colour texture (dds/png/jpg); optional for .glb")
     ap.add_argument("--normal", help="normal map (dds/png/jpg); omitted = flat")
     ap.add_argument("--ball-id", type=int, default=1)
     ap.add_argument("--out-dir", default="mobile_out")
@@ -413,8 +548,10 @@ def main():
     a = ap.parse_args()
     if a.selftest:
         sys.exit(0 if selftest(*a.selftest) else 1)
-    if not (a.model_rx3 and a.color):
-        ap.error("--model-rx3 and --color are required")
+    if not a.model_rx3:
+        ap.error("--model is required")
+    if not a.color and not a.model_rx3.lower().endswith((".glb", ".gltf")):
+        ap.error("--color is required for RX3 input")
     if a.size & (a.size - 1):
         ap.error("--size must be a power of two")
     convert(a.model_rx3, a.color, a.normal, a.ball_id, a.out_dir, a.size, a.radius)
