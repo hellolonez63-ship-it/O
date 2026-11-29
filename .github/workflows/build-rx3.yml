@@ -1,3 +1,54 @@
+name: Build FIFA 16 RX3 (Windows)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-rx3:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout workflow repo
+        uses: actions/checkout@v4
+
+      - name: Download ball files from Google Drive
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip gdown
+          New-Item -ItemType Directory -Force -Path "work_input" | Out-Null
+          gdown "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk" -O "work_input\trionda_mexico.obj"
+          gdown "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk" -O "work_input\trionda_mexico.mtl"
+          gdown "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk" -O "work_input\ball951_c_bsm_alp.png"
+          gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
+          gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
+
+      - name: Clone FIFA-3D-Importer-Exporter and unpack libs
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
+          $addonDir = "FIFA-3D-Importer-Exporter\fifa_tools"
+          $libsTar = "$addonDir\libs\FIFA3D_Libs.tar.gz"
+          if (Test-Path $libsTar) {
+            tar -xzf $libsTar -C $addonDir
+          }
+
+      - name: Install Blender, Pillow, and pythonnet
+        shell: pwsh
+        run: |
+          $blenderVer = "3.6.13"
+          $zipPath = "$env:RUNNER_TEMP\blender.zip"
+          Invoke-WebRequest -Uri "https://download.blender.org/release/Blender3.6/blender-$blenderVer-windows-x64.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\blender_dir" -Force
+          $blenderRoot = Get-ChildItem "$env:RUNNER_TEMP\blender_dir" | Select-Object -First 1
+          $pyExe = Get-ChildItem "$($blenderRoot.FullName)" -Filter "python.exe" -Recurse | Select-Object -First 1
+          & $pyExe.FullName -m ensurepip --upgrade
+          & $pyExe.FullName -m pip install --upgrade pip pythonnet pillow
+
+          $blenderAddonsDir = "$env:APPDATA\Blender Foundation\Blender\3.6\scripts\addons\fifa_tools"
+          New-Item -ItemType Directory -Force -Path $blenderAddonsDir | Out-Null
+          Copy-Item -Path "FIFA-3D-Importer-Exporter\fifa_tools\*" -Destination $blenderAddonsDir -Recurse -Force
+
+          "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Diagnose fifa_tools registration in Blender
         shell: pwsh
         run: |
