@@ -176,12 +176,17 @@ jobs:
             & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Append -Variable blenderLog
           } catch {
             "TERMINAL ERROR: $_" | Out-File blender_log.txt -Append
-            throw "Blender launch failed: $_"
+            Write-Host "::error::Blender launch failed: $_"
+            exit 1
           }
           "=== export step end, exit=$LASTEXITCODE ===" | Out-File blender_log.txt -Append
           if ($LASTEXITCODE -ne 0) {
-            $tail = ($blenderLog | Select-Object -Last 20) -join "`n"
-            throw "BLENDER FAILED exit=$LASTEXITCODE. Tail:`n$tail"
+            Write-Host "::error::BLENDER FAILED exit=$LASTEXITCODE"
+            # surface the last lines of the blender run as annotations (logs are not
+            # always retrievable via the API)
+            $tail = @($blenderLog | Select-Object -Last 15)
+            foreach ($line in $tail) { Write-Host ("::error::" + ($line -replace '%', '%25' -replace "`r", '')) }
+            exit 1
           }
           Get-ChildItem work_output
 
