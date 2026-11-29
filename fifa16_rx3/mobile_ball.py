@@ -183,6 +183,18 @@ def weld(pos, uv, idx):
     return pos[first], uv[first], inv[idx]
 
 
+def fix_winding(pos, idx):
+    """The mobile engine culls clockwise faces: the stock ball has 99.9% of its
+    triangles counter-clockwise seen from outside. Flip any triangle whose face
+    normal points towards the ball centre (the PC export comes out inverted)."""
+    tri = idx.reshape(-1, 3).copy()
+    a, b, c = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
+    inward = np.sum(np.cross(b - a, c - a) * (a + b + c), axis=1) < 0
+    tri[inward] = tri[inward][:, [0, 2, 1]]
+    print(f"mobile_ball: flipped {int(inward.sum())} of {len(tri)} triangles to outward winding")
+    return tri.reshape(-1)
+
+
 def smooth_normals(pos, idx):
     tri = idx.reshape(-1, 3)
     # group by position only so normals are smooth across UV seams
@@ -374,6 +386,7 @@ def convert(model_rx3, color, normal, ball_id, out_dir, size=512, radius=STOCK_R
     scale = radius / np.linalg.norm(pos, axis=1).mean() if radius else 1.0
     pos = pos * scale
     print(f"mobile_ball: welded to {len(pos)} verts, scale x{scale:.4f} (radius {r.mean():.2f} -> {radius})")
+    idx = fix_winding(pos, idx)
     nrm = smooth_normals(pos, idx)
     tan = tangents(pos, uv, nrm, idx)
 
