@@ -26,14 +26,16 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
           $addonDir = "FIFA-3D-Importer-Exporter\fifa_tools"
+          $scriptsDir = "$addonDir\scripts"
           $libsTar = "$addonDir\libs\FIFA3D_Libs.tar.gz"
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
-          $se7enPy = "$addonDir\scripts\fifa3D_se7en.py"
+          $se7enPy = "$scriptsDir\fifa3D_se7en.py"
           if (Test-Path $se7enPy) {
             (Get-Content $se7enPy -Raw) -replace "FIFALibrary_v22\.02\.11_x64_Beta", "FIFALibrary_v22.06.29_x64" | Set-Content -Path $se7enPy -NoNewline
           }
+          Get-ChildItem -Path $addonDir -Recurse | Select-Object -ExpandProperty FullName
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -58,7 +60,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
           @'
-          import os, sys, shutil, struct, bpy
+          import os, sys, types, shutil, struct, importlib, bpy
           from PIL import Image
 
           def log(msg):
@@ -70,9 +72,13 @@ jobs:
           work_in = os.path.abspath("work_input")
           work_out = os.path.abspath("work_output") + os.sep
 
-          for p in [os.getcwd(), repo_dir, addon_repo_dir, scripts_dir]:
-              if os.path.isdir(p) and p not in sys.path:
-                  sys.path.insert(0, p)
+          for base in [os.getcwd(), repo_dir, addon_repo_dir, scripts_dir]:
+              if os.path.isdir(base) and base not in sys.path:
+                  sys.path.insert(0, base)
+          for root, _, files in os.walk(addon_repo_dir):
+              if any(f.lower().endswith((".py", ".pyd", ".dll")) for f in files):
+                  if root not in sys.path:
+                      sys.path.insert(0, root)
 
           ZERO_44 = bytes([0] * 44)
           ZERO_4 = bytes([0] * 4)
@@ -125,6 +131,19 @@ jobs:
           lib_dll = os.path.join(addon_repo_dir, "FIFALibrary_v22.06.29_x64.dll")
           if os.path.exists(lib_dll):
               clr.AddReference(lib_dll)
+
+          # Ensure FIFALibrary20 resolves if present or exposed as a .NET namespace / module
+          if importlib.util.find_spec("FIFALibrary20") is None and "FIFALibrary20" not in sys.modules:
+              stub = types.ModuleType("FIFALibrary20")
+              for ns_name in ["FIFALibrary20", "FIFALibrary", "FIFA_Library"]:
+                  try:
+                      ns_mod = __import__(ns_name)
+                      for attr in dir(ns_mod):
+                          if not attr.startswith("__"):
+                              setattr(stub, attr, getattr(ns_mod, attr))
+                  except Exception:
+                      pass
+              sys.modules["FIFALibrary20"] = stub
 
           import fifa_tools
           fifa_tools.register()
