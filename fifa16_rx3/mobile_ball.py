@@ -445,6 +445,13 @@ def load_texture(path, size, normal=False):
     if normal:
         # PC FIFA normal maps keep only X/Y (blue = 0); the mobile stock maps
         # store X/Y in red/green with blue and alpha at 255.
+        # Older EA balls (e.g. ball201) use the DXT5nm swizzle instead:
+        # red pinned at 255, X in alpha, Y in green. Reading red as X would tilt
+        # every normal sideways and leave one side of the ball dark in game.
+        r, al = a[..., 0].astype(float), a[..., 3].astype(float)
+        if r.std() < 2 and r.mean() > 250 and al.std() > 2:
+            print("mobile_ball: normal map is DXT5nm (X in alpha) - moving X to red")
+            a[..., 0] = a[..., 3]
         a[..., 2] = 255
         a[..., 3] = 255
     else:
