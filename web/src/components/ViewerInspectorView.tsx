@@ -16,6 +16,7 @@ import { convertToMobileRx3, triggerDownload } from '../engine/converter';
 import { exportMeshToGlb, exportMeshToObjZip } from '../engine/exporters';
 import { generateDemoBallAssets } from '../engine/geometry';
 import {
+  ALL_ACCEPT_ATTR,
   classifyDroppedFiles,
   decodeImageFile,
   loadAnyModelFile,
@@ -135,7 +136,11 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
       let nextNormal = normalImg;
 
       if (classified.modelFile) {
-        const bundle = await loadAnyModelFile(classified.modelFile, classified.mtlFile);
+        const bundle = await loadAnyModelFile(
+          classified.modelFile,
+          classified.mtlFile,
+          classified.companionMap,
+        );
         nextMesh = bundle.mesh;
         nextParsedModel = bundle.parsedRx3Model ?? null;
         if (!classified.rx3TextureFile) {
@@ -278,7 +283,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
           colorTexture={colorImg}
           normalTexture={normalImg}
           onDropFiles={handleFiles}
-          emptyHint="Drop any .rx3 (+ _textures.rx3), .glb, .obj, .fbx, .stl, .ply, .dae, or .3ds to inspect in 3D"
+          emptyHint="Drop any .zip archive, .rx3 (+ _textures.rx3), .glb, .obj, .fbx, .usdz, .3mf, .stl, .ply, .dae, .3ds, or more to inspect in 3D"
           topLeftSlot={
             mesh ? (
               <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface-1/85 backdrop-blur-md border border-white/10 text-xs">
@@ -306,7 +311,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
               className="flex-1 py-2 px-3 rounded-lg bg-surface-2 hover:bg-surface-3 border border-white/10 hover:border-pitch-500/40 text-xs font-medium text-slate-100 flex items-center justify-center gap-2 transition"
             >
               <Upload className="w-3.5 h-3.5 text-pitch-400" />
-              Open 3D / RX3 / Textures
+              Open .ZIP / 3D / RX3
             </button>
             {mesh && (
               <button
@@ -363,7 +368,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".rx3,.glb,.gltf,.obj,.mtl,.fbx,.stl,.ply,.dae,.3ds,.png,.jpg,.jpeg,.webp,.dds,.tga,.bmp,.gif,.svg"
+            accept={ALL_ACCEPT_ATTR}
             className="hidden"
             onChange={(e) => {
               if (e.target.files) handleFiles(Array.from(e.target.files));

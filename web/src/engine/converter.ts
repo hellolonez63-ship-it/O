@@ -136,11 +136,55 @@ export async function buildBallZipBlob(
   result: ConversionResult,
   includeFolderPath: boolean,
 ): Promise<Blob> {
+  return buildMultiSlotZipBlob(
+    result.modelBytes,
+    result.textureBytes,
+    [parseInt(result.modelFileName.match(/(\d+)/)?.[1] ?? '1', 10) || 1],
+    includeFolderPath,
+  );
+}
+
+/**
+ * Package one compiled ball (modelBytes + textureBytes) across 1 or many Ball IDs
+ * (e.g. [1, 2, 3, ..., 50] -> ball_1.rx3, ball_1_textures.rx3, ..., ball_50.rx3, ball_50_textures.rx3).
+ */
+export async function buildMultiSlotZipBlob(
+  modelBytes: Uint8Array,
+  textureBytes: Uint8Array,
+  ballIds: number[],
+  includeFolderPath: boolean,
+  onProgress?: (percent: number) => void,
+): Promise<Blob> {
+  const uniqueIds = Array.from(
+    new Set(ballIds.map((id) => Math.max(0, Math.floor(id)))),
+  ).sort((a, b) => a - b);
+
+  if (uniqueIds.length === 0) {
+    throw new Error('At least one Ball ID is required');
+  }
+
   const zip = new JSZip();
   const prefix = includeFolderPath ? 'data/sceneassets/ball/' : '';
-  zip.file(`${prefix}${result.modelFileName}`, result.modelBytes);
-  zip.file(`${prefix}${result.textureFileName}`, result.textureBytes);
-  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  for (const id of uniqueIds) {
+    zip.file(`${prefix}ball_${id}.rx3`, modelBytes);
+    zip.file(`${prefix}ball_${id}_textures.rx3`, textureBytes);
+  }
+
+  // Use lighter/faster compression when total uncompressed size is large so phones stay fast
+  const totalRaw = (modelBytes.byteLength + textureBytes.byteLength) * uniqueIds.length;
+  const useStore = totalRaw > 350 * 1024 * 1024;
+  const level = totalRaw > 80 * 1024 * 1024 ? 2 : 5;
+
+  return zip.generateAsync(
+    {
+      type: 'blob',
+      compression: useStore ? 'STORE' : 'DEFLATE',
+      compressionOptions: useStore ? undefined : { level },
+    },
+    (meta) => {
+      onProgress?.(Math.round(meta.percent));
+    },
+  );
 }
 
 export function triggerDownload(blob: Blob | Uint8Array, filename: string): void {

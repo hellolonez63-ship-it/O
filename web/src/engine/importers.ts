@@ -1,12 +1,21 @@
+import JSZip from 'jszip';
 import * as THREE from 'three';
+import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
+import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { KMZLoader } from 'three/examples/jsm/loaders/KMZLoader.js';
+import { LWOLoader } from 'three/examples/jsm/loaders/LWOLoader.js';
+import { MD2Loader } from 'three/examples/jsm/loaders/MD2Loader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
+import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
+import { VRMLLoader } from 'three/examples/jsm/loaders/VRMLLoader.js';
+import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
 
 import { generateSphericalUvs } from './geometry';
 import { isRx3TexturesFile, readRx3Model, readRx3Textures } from './rx3';
@@ -23,6 +32,16 @@ export const MODEL_EXTENSIONS = [
   '.ply',
   '.dae',
   '.3ds',
+  '.usdz',
+  '.3mf',
+  '.amf',
+  '.kmz',
+  '.wrl',
+  '.vrml',
+  '.vtk',
+  '.lwo',
+  '.md2',
+  '.off',
 ] as const;
 
 export const TEXTURE_EXTENSIONS = [
@@ -32,14 +51,148 @@ export const TEXTURE_EXTENSIONS = [
   '.webp',
   '.dds',
   '.tga',
+  '.tif',
+  '.tiff',
   '.bmp',
   '.gif',
   '.svg',
 ] as const;
 
+export const ALL_ACCEPT_ATTR = [
+  '.zip',
+  ...MODEL_EXTENSIONS,
+  '.mtl',
+  '.bin',
+  ...TEXTURE_EXTENSIONS,
+].join(',');
+
 export function getExtension(filename: string): string {
   const idx = filename.lastIndexOf('.');
   return idx >= 0 ? filename.slice(idx).toLowerCase() : '';
+}
+
+function baseNameOf(path: string): string {
+  const clean = path.replace(/\\/g, '/');
+  const idx = clean.lastIndexOf('/');
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+/**
+ * Unpack any .zip archives inside a dropped/selected file list so every tool
+ * (Converter, 3D Viewer, Batch Pack) automatically finds models, textures,
+ * .mtl libraries, and .gltf external .bin/image buffers inside uploaded ZIPs.
+ */
+export async function expandDroppedFiles(
+  inputFiles: File[],
+  depth = 0,
+): Promise<{
+  files: File[];
+  companionMap: Map<string, File>;
+  unpackedZips: string[];
+}> {
+  const outFiles: File[] = [];
+  const companionMap = new Map<string, File>();
+  const unpackedZips: string[] = [];
+
+  const registerCompanion = (pathKey: string, file: File) => {
+    const norm = pathKey.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    companionMap.set(norm, file);
+    const base = baseNameOf(norm);
+    if (!companionMap.has(base)) {
+      companionMap.set(base, file);
+    }
+  };
+
+  for (const f of inputFiles) {
+    const ext = getExtension(f.name);
+    if (ext === '.zip' && depth < 2) {
+      try {
+        const zip = await JSZip.loadAsync(await f.arrayBuffer());
+        unpackedZips.push(f.name);
+        const extracted: File[] = [];
+        const entries = Object.values(zip.files);
+        for (const entry of entries) {
+          if (entry.dir) continue;
+          const relPath = entry.name.replace(/\\/g, '/');
+          // Ignore macOS metadata / hidden files
+          if (relPath.startsWith('__MACOSX/') || relPath.includes('/__MACOSX/')) continue;
+          const bname = baseNameOf(relPath);
+          if (!bname || bname.startsWith('._') || bname === '.DS_Store' || bname === 'Thumbs.db') {
+            continue;
+          }
+          const blob = await entry.async('blob');
+          const extractedFile = new File([blob], bname, { type: blob.type });
+          registerCompanion(relPath, extractedFile);
+          extracted.push(extractedFile);
+        }
+        // Recursively handle nested zips (1 level)
+        if (extracted.some((ef) => getExtension(ef.name) === '.zip') && depth < 1) {
+          const nested = await expandDroppedFiles(extracted, depth + 1);
+          outFiles.push(...nested.files);
+          for (const [k, v] of nested.companionMap) registerCompanion(k, v);
+          unpackedZips.push(...nested.unpackedZips);
+        } else {
+          outFiles.push(...extracted);
+        }
+      } catch (err) {
+        throw new Error(
+          `Could not open ZIP "${f.name}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else {
+      outFiles.push(f);
+      registerCompanion(f.name, f);
+    }
+  }
+
+  return { files: outFiles, companionMap, unpackedZips };
+}
+
+/** Pure-JS Geomview OFF (.off) mesh parser. */
+function parseOffGeometry(text: string): THREE.BufferGeometry {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/#.*$/, '').trim())
+    .filter((l) => l.length > 0);
+  let cursor = 0;
+  if (lines[0]?.toUpperCase().startsWith('OFF')) {
+    const rest = lines[0].slice(3).trim();
+    if (rest.length > 0) {
+      lines[0] = rest;
+    } else {
+      cursor = 1;
+    }
+  }
+  const counts = (lines[cursor++] || '').split(/\s+/).map(Number);
+  const vCount = counts[0] || 0;
+  const fCount = counts[1] || 0;
+  if (vCount <= 0 || fCount <= 0) {
+    throw new Error('Invalid OFF file header');
+  }
+
+  const positions = new Float32Array(vCount * 3);
+  for (let i = 0; i < vCount && cursor < lines.length; i++, cursor++) {
+    const parts = lines[cursor].split(/\s+/).map(Number);
+    positions[i * 3] = parts[0] || 0;
+    positions[i * 3 + 1] = parts[1] || 0;
+    positions[i * 3 + 2] = parts[2] || 0;
+  }
+
+  const indices: number[] = [];
+  for (let i = 0; i < fCount && cursor < lines.length; i++, cursor++) {
+    const parts = lines[cursor].split(/\s+/).map(Number);
+    const n = parts[0] || 0;
+    if (n < 3) continue;
+    // Fan triangulate n-gon face
+    for (let k = 1; k + 1 < n; k++) {
+      indices.push(parts[1], parts[1 + k], parts[2 + k]);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setIndex(indices);
+  return geom;
 }
 
 function collectThreeObjectMeshes(
@@ -71,12 +224,18 @@ function collectThreeObjectMeshes(
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const mat of mats) {
       if (!mat) continue;
-      const m = mat as THREE.MeshStandardMaterial & { map?: THREE.Texture; normalMap?: THREE.Texture };
+      const m = mat as THREE.MeshStandardMaterial & {
+        map?: THREE.Texture;
+        normalMap?: THREE.Texture;
+      };
       if (!extractedColor && m.map && m.map.image) {
         extractedColor = extractImageFromHtmlSource(m.map.image, m.map.name || 'embedded_color');
       }
       if (!extractedNormal && m.normalMap && m.normalMap.image) {
-        extractedNormal = extractImageFromHtmlSource(m.normalMap.image, m.normalMap.name || 'embedded_normal');
+        extractedNormal = extractImageFromHtmlSource(
+          m.normalMap.image,
+          m.normalMap.name || 'embedded_normal',
+        );
       }
     }
 
@@ -143,9 +302,7 @@ function collectThreeObjectMeshes(
   }
 
   if (missingUvMeshCount > 0) {
-    warnings.push(
-      `Mesh had no UV coordinates — generated automatic spherical UV projection.`,
-    );
+    warnings.push(`Mesh had no UV coordinates — generated automatic spherical UV projection.`);
   }
 
   return {
@@ -171,6 +328,39 @@ function collectBufferGeometry(
   return collectThreeObjectMeshes(mesh, sourceName, sourceFormat, flipVFromOpenGL);
 }
 
+/** Build a LoadingManager that resolves companion .bin / texture URIs from an unpacked ZIP. */
+function makeCompanionManager(companionMap?: Map<string, File>): {
+  manager: THREE.LoadingManager;
+  revokeAll: () => void;
+} {
+  const manager = new THREE.LoadingManager();
+  const blobUrls: string[] = [];
+
+  if (companionMap && companionMap.size > 0) {
+    manager.setURLModifier((rawUrl: string) => {
+      if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
+      const cleaned = decodeURIComponent(rawUrl)
+        .replace(/\\/g, '/')
+        .replace(/^\.?\//, '')
+        .toLowerCase();
+      const hit = companionMap.get(cleaned) ?? companionMap.get(baseNameOf(cleaned));
+      if (hit) {
+        const blobUrl = URL.createObjectURL(hit);
+        blobUrls.push(blobUrl);
+        return blobUrl;
+      }
+      return rawUrl;
+    });
+  }
+
+  return {
+    manager,
+    revokeAll: () => {
+      for (const u of blobUrls) URL.revokeObjectURL(u);
+    },
+  };
+}
+
 export interface LoadedModelBundle {
   mesh: MeshData;
   parsedRx3Model?: Rx3ParsedModel;
@@ -179,6 +369,7 @@ export interface LoadedModelBundle {
 export async function loadAnyModelFile(
   file: File,
   mtlFile?: File | null,
+  companionMap?: Map<string, File>,
 ): Promise<LoadedModelBundle> {
   const ext = getExtension(file.name);
   const buf = await file.arrayBuffer();
@@ -187,7 +378,9 @@ export async function loadAnyModelFile(
   if (ext === '.rx3') {
     const bytes = new Uint8Array(buf);
     if (isRx3TexturesFile(bytes)) {
-      throw new Error(`"${file.name}" is an RX3 texture archive, not a 3D model. Drop it into the textures slot or alongside the model .rx3.`);
+      throw new Error(
+        `"${file.name}" is an RX3 texture archive, not a 3D model. Drop it into the textures slot or alongside the model .rx3.`,
+      );
     }
     const parsed = readRx3Model(bytes);
     return {
@@ -206,50 +399,79 @@ export async function loadAnyModelFile(
     };
   }
 
-  // 2. GLB / GLTF
+  // 2. GLB / GLTF (with full companion .bin + texture resolution for unpacked Sketchfab ZIPs!)
   if (ext === '.glb' || ext === '.gltf') {
-    const loader = new GLTFLoader();
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      loader.parse(buf, '', (res) => resolve(res), (err) => reject(err));
-    });
-    // glTF already uses v=0 at top, matching FIFA RX3 directly
-    const mesh = collectThreeObjectMeshes(gltf.scene, file.name, ext === '.glb' ? 'glTF Binary (.glb)' : 'glTF (.gltf)', false);
-    return { mesh };
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    try {
+      const loader = new GLTFLoader(manager);
+      let gltf: { scene: THREE.Group };
+      if (ext === '.gltf' && companionMap && companionMap.size > 0) {
+        const gltfUrl = URL.createObjectURL(file);
+        try {
+          gltf = await loader.loadAsync(gltfUrl);
+        } finally {
+          URL.revokeObjectURL(gltfUrl);
+        }
+      } else {
+        gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+          loader.parse(buf, '', (res) => resolve(res), (err) => reject(err));
+        });
+      }
+      const mesh = collectThreeObjectMeshes(
+        gltf.scene,
+        file.name,
+        ext === '.glb' ? 'glTF Binary (.glb)' : 'glTF (.gltf)',
+        false,
+      );
+      return { mesh };
+    } finally {
+      revokeAll();
+    }
   }
 
   // 3. OBJ (+ optional MTL)
   if (ext === '.obj') {
     const text = new TextDecoder().decode(buf);
-    const objLoader = new OBJLoader();
-    if (mtlFile) {
-      try {
-        const mtlText = await mtlFile.text();
-        const mtlLoader = new MTLLoader();
-        const materials = mtlLoader.parse(mtlText, '');
-        materials.preload();
-        objLoader.setMaterials(materials);
-      } catch {
-        // Non-fatal; geometry still loads cleanly
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    try {
+      const objLoader = new OBJLoader(manager);
+      if (mtlFile) {
+        try {
+          const mtlText = await mtlFile.text();
+          const mtlLoader = new MTLLoader(manager);
+          const materials = mtlLoader.parse(mtlText, '');
+          materials.preload();
+          objLoader.setMaterials(materials);
+        } catch {
+          // Non-fatal; geometry still loads cleanly
+        }
       }
+      const group = objLoader.parse(text);
+      const mesh = collectThreeObjectMeshes(group, file.name, 'Wavefront OBJ (.obj)', true);
+      return { mesh };
+    } finally {
+      revokeAll();
     }
-    const group = objLoader.parse(text);
-    const mesh = collectThreeObjectMeshes(group, file.name, 'Wavefront OBJ (.obj)', true);
-    return { mesh };
   }
 
   // 4. FBX
   if (ext === '.fbx') {
-    const loader = new FBXLoader();
-    const group = loader.parse(buf, '');
-    const mesh = collectThreeObjectMeshes(group, file.name, 'Autodesk FBX (.fbx)', true);
-    return { mesh };
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    try {
+      const loader = new FBXLoader(manager);
+      const group = loader.parse(buf, '');
+      const mesh = collectThreeObjectMeshes(group, file.name, 'Autodesk FBX (.fbx)', true);
+      return { mesh };
+    } finally {
+      revokeAll();
+    }
   }
 
   // 5. STL
   if (ext === '.stl') {
     const loader = new STLLoader();
     const geom = loader.parse(buf);
-    const mesh = collectBufferGeometry(geom, file.name, 'Stereolithography (.stl)', true);
+    const mesh = collectBufferGeometry(geom, file.name, 'STL (.stl)', true);
     return { mesh };
   }
 
@@ -257,28 +479,115 @@ export async function loadAnyModelFile(
   if (ext === '.ply') {
     const loader = new PLYLoader();
     const geom = loader.parse(buf);
-    const mesh = collectBufferGeometry(geom, file.name, 'Polygon File (.ply)', true);
+    const mesh = collectBufferGeometry(geom, file.name, 'PLY (.ply)', true);
     return { mesh };
   }
 
   // 7. Collada (.dae)
   if (ext === '.dae') {
     const text = new TextDecoder().decode(buf);
-    const loader = new ColladaLoader();
-    const dae = loader.parse(text, '');
-    const mesh = collectThreeObjectMeshes(dae.scene, file.name, 'Collada (.dae)', true);
-    return { mesh };
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    try {
+      const loader = new ColladaLoader(manager);
+      const dae = loader.parse(text, '');
+      const mesh = collectThreeObjectMeshes(dae.scene, file.name, 'Collada (.dae)', true);
+      return { mesh };
+    } finally {
+      revokeAll();
+    }
   }
 
   // 8. 3DS
   if (ext === '.3ds') {
-    const loader = new TDSLoader();
-    const group = loader.parse(buf, '');
-    const mesh = collectThreeObjectMeshes(group, file.name, '3D Studio (.3ds)', true);
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    try {
+      const loader = new TDSLoader(manager);
+      const group = loader.parse(buf, '');
+      const mesh = collectThreeObjectMeshes(group, file.name, '3D Studio (.3ds)', true);
+      return { mesh };
+    } finally {
+      revokeAll();
+    }
+  }
+
+  // 9. USDZ (Apple / iOS / 3D Asset Package)
+  if (ext === '.usdz') {
+    const loader = new USDZLoader();
+    const group = loader.parse(buf);
+    const mesh = collectThreeObjectMeshes(group, file.name, 'USDZ (.usdz)', false);
     return { mesh };
   }
 
-  throw new Error(`Unsupported 3D model extension "${ext}". Supported: ${MODEL_EXTENSIONS.join(', ')}`);
+  // 10. 3MF (3D Manufacturing Format)
+  if (ext === '.3mf') {
+    const loader = new ThreeMFLoader();
+    const group = loader.parse(buf);
+    const mesh = collectThreeObjectMeshes(group, file.name, '3MF (.3mf)', true);
+    return { mesh };
+  }
+
+  // 11. AMF (Additive Manufacturing Format)
+  if (ext === '.amf') {
+    const loader = new AMFLoader();
+    const group = loader.parse(buf);
+    const mesh = collectThreeObjectMeshes(group, file.name, 'AMF (.amf)', true);
+    return { mesh };
+  }
+
+  // 12. KMZ (SketchUp / Google Earth Zipped Collada)
+  if (ext === '.kmz') {
+    const loader = new KMZLoader();
+    const kmz = loader.parse(buf);
+    const mesh = collectThreeObjectMeshes(kmz.scene, file.name, 'KMZ (.kmz)', true);
+    return { mesh };
+  }
+
+  // 13. VRML (.wrl / .vrml)
+  if (ext === '.wrl' || ext === '.vrml') {
+    const text = new TextDecoder().decode(buf);
+    const loader = new VRMLLoader();
+    const scene = loader.parse(text, '');
+    const mesh = collectThreeObjectMeshes(scene, file.name, 'VRML (.wrl)', true);
+    return { mesh };
+  }
+
+  // 14. VTK (.vtk)
+  if (ext === '.vtk') {
+    const loader = new VTKLoader();
+    const geom = loader.parse(buf, '');
+    const mesh = collectBufferGeometry(geom, file.name, 'VTK (.vtk)', true);
+    return { mesh };
+  }
+
+  // 15. LightWave (.lwo)
+  if (ext === '.lwo') {
+    const loader = new LWOLoader();
+    const lwo = loader.parse(buf, '', file.name);
+    const group = new THREE.Group();
+    for (const m of lwo.meshes) group.add(m);
+    const mesh = collectThreeObjectMeshes(group, file.name, 'LightWave (.lwo)', true);
+    return { mesh };
+  }
+
+  // 16. MD2 (.md2)
+  if (ext === '.md2') {
+    const loader = new MD2Loader();
+    const geom = loader.parse(buf);
+    const mesh = collectBufferGeometry(geom, file.name, 'MD2 (.md2)', true);
+    return { mesh };
+  }
+
+  // 17. OFF (.off)
+  if (ext === '.off') {
+    const text = new TextDecoder().decode(buf);
+    const geom = parseOffGeometry(text);
+    const mesh = collectBufferGeometry(geom, file.name, 'Geomview OFF (.off)', true);
+    return { mesh };
+  }
+
+  throw new Error(
+    `Unsupported 3D model extension "${ext}". Supported: ${MODEL_EXTENSIONS.join(', ')} (or .zip archives containing them)`,
+  );
 }
 
 export interface ClassifiedDrop {
@@ -289,6 +598,8 @@ export interface ClassifiedDrop {
   normalFile: File | null;
   extraTextureFiles: File[];
   unsupportedFiles: File[];
+  companionMap: Map<string, File>;
+  unpackedZips: string[];
 }
 
 function isNormalName(name: string): boolean {
@@ -305,7 +616,15 @@ function isNormalName(name: string): boolean {
 
 function isSpecName(name: string): boolean {
   const low = name.toLowerCase();
-  return low.includes('_s_') || low.includes('srm') || low.includes('spec') || low.includes('rough') || low.includes('metal');
+  return (
+    low.includes('_s_') ||
+    low.includes('srm') ||
+    low.includes('spec') ||
+    low.includes('rough') ||
+    low.includes('metal') ||
+    low.includes('_ao') ||
+    low.includes('occlusion')
+  );
 }
 
 function isDiffuseName(name: string): boolean {
@@ -323,8 +642,17 @@ function isDiffuseName(name: string): boolean {
   );
 }
 
-/** Smartly sort a batch of dropped files into model, RX3 texture archive, color texture, normal map, and MTL. */
-export async function classifyDroppedFiles(files: File[]): Promise<ClassifiedDrop> {
+// Prefer richer model formats if a ZIP contains multiple models (e.g. both .glb and .obj)
+function modelPriority(ext: string): number {
+  const order = ['.glb', '.gltf', '.rx3', '.fbx', '.obj', '.dae', '.usdz', '.3ds', '.3mf', '.ply', '.stl'];
+  const idx = order.indexOf(ext);
+  return idx >= 0 ? idx : 99;
+}
+
+/** Smartly unpack .zip archives and sort dropped files into model, RX3 texture archive, color texture, normal map, and MTL. */
+export async function classifyDroppedFiles(rawFiles: File[]): Promise<ClassifiedDrop> {
+  const { files, companionMap, unpackedZips } = await expandDroppedFiles(rawFiles);
+
   const res: ClassifiedDrop = {
     modelFile: null,
     mtlFile: null,
@@ -333,29 +661,40 @@ export async function classifyDroppedFiles(files: File[]): Promise<ClassifiedDro
     normalFile: null,
     extraTextureFiles: [],
     unsupportedFiles: [],
+    companionMap,
+    unpackedZips,
   };
 
+  const modelCandidates: File[] = [];
   const textureCandidates: File[] = [];
 
   for (const f of files) {
     const ext = getExtension(f.name);
     if (ext === '.mtl') {
       res.mtlFile = f;
+    } else if (ext === '.bin') {
+      // Companion glTF binary buffer — already registered in companionMap
+      continue;
     } else if (ext === '.rx3') {
       const bytes = new Uint8Array(await f.slice(0, Math.min(f.size, 65536)).arrayBuffer());
       const low = f.name.toLowerCase();
       if (low.includes('_texture') || isRx3TexturesFile(bytes)) {
         res.rx3TextureFile = f;
       } else {
-        res.modelFile = f;
+        modelCandidates.push(f);
       }
     } else if ((MODEL_EXTENSIONS as readonly string[]).includes(ext)) {
-      res.modelFile = f;
+      modelCandidates.push(f);
     } else if ((TEXTURE_EXTENSIONS as readonly string[]).includes(ext)) {
       textureCandidates.push(f);
     } else {
       res.unsupportedFiles.push(f);
     }
+  }
+
+  if (modelCandidates.length > 0) {
+    modelCandidates.sort((a, b) => modelPriority(getExtension(a.name)) - modelPriority(getExtension(b.name)));
+    res.modelFile = modelCandidates[0];
   }
 
   // Classify image textures by filename heuristics

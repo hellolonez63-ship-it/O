@@ -15,7 +15,9 @@ import {
 import { convertToMobileRx3, triggerDownload } from '../engine/converter';
 import { generateUvSphere } from '../engine/geometry';
 import {
+  ALL_ACCEPT_ATTR,
   decodeImageFile,
+  expandDroppedFiles,
   getExtension,
   loadAnyModelFile,
   loadRx3TextureArchive,
@@ -24,7 +26,7 @@ import {
 } from '../engine/importers';
 import { isRx3TexturesFile, STOCK_RADIUS } from '../engine/rx3';
 import { generateNormalFromColor, rgbaToDataUrl } from '../engine/textures';
-import type { MeshData, RgbaImage } from '../engine/types';
+import type { MeshData, RgbaImage, TextureSize } from '../engine/types';
 import { Viewport3D, type ViewportMeshInput } from './Viewport3D';
 
 interface BatchBallItem {
@@ -77,7 +79,7 @@ export const BatchConverterView: React.FC = () => {
   const [items, setItems] = useState<BatchBallItem[]>([]);
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [startId, setStartId] = useState(1);
-  const [textureSize, setTextureSize] = useState<256 | 512 | 1024>(512);
+  const [textureSize, setTextureSize] = useState<TextureSize>(512);
   const [autoNormalMissing, setAutoNormalMissing] = useState(true);
   const [normalStrength, setNormalStrength] = useState(2.4);
   const [flipV, setFlipV] = useState(false);
@@ -115,12 +117,13 @@ export const BatchConverterView: React.FC = () => {
     return null;
   }, [selectedItem, autoNormalMissing, normalStrength]);
 
-  const handleAddFiles = async (files: File[]) => {
-    if (files.length === 0) return;
+  const handleAddFiles = async (rawFiles: File[]) => {
+    if (rawFiles.length === 0) return;
     setLoadingFiles(true);
     setError(null);
     try {
-      // Group dropped files into models, rx3 textures, mtl, and image textures
+      const { files, companionMap } = await expandDroppedFiles(rawFiles);
+      // Group dropped/unpacked files into models, rx3 textures, mtl, and image textures
       const modelFiles: File[] = [];
       const rx3TexMap = new Map<string, File>();
       const mtlMap = new Map<string, File>();
@@ -131,6 +134,8 @@ export const BatchConverterView: React.FC = () => {
         const ext = getExtension(f.name);
         if (ext === '.mtl') {
           mtlMap.set(stemOf(f.name), f);
+        } else if (ext === '.bin') {
+          continue;
         } else if (ext === '.rx3') {
           const head = new Uint8Array(await f.slice(0, Math.min(f.size, 65536)).arrayBuffer());
           if (f.name.toLowerCase().includes('_texture') || isRx3TexturesFile(head)) {
@@ -161,7 +166,7 @@ export const BatchConverterView: React.FC = () => {
       // 1. Process all 3D models (pairing with matching stem textures if dropped together)
       for (const mf of modelFiles) {
         const stem = stemOf(mf.name);
-        const bundle = await loadAnyModelFile(mf, mtlMap.get(stem));
+        const bundle = await loadAnyModelFile(mf, mtlMap.get(stem), companionMap);
         let col: RgbaImage | null = bundle.mesh.extractedColor ?? null;
         let nrm: RgbaImage | null = bundle.mesh.extractedNormal ?? null;
 
@@ -397,13 +402,13 @@ export const BatchConverterView: React.FC = () => {
             ) : (
               <Plus className="w-4 h-4 text-pitch-400" />
             )}
-            <span>Add .glb / .obj / .rx3 models or 2D ball textures</span>
+            <span>Add .ZIP packs, 3D models (18 formats), or 2D ball textures</span>
           </button>
           <input
             ref={fileInputRef}
             type="file"
             multiple
-            accept=".rx3,.glb,.gltf,.obj,.mtl,.fbx,.stl,.ply,.dae,.3ds,.png,.jpg,.jpeg,.webp,.dds,.tga,.bmp,.gif,.svg"
+            accept={ALL_ACCEPT_ATTR}
             className="hidden"
             onChange={(e) => {
               if (e.target.files) handleAddFiles(Array.from(e.target.files));
@@ -543,13 +548,13 @@ export const BatchConverterView: React.FC = () => {
               <label className="block text-[10px] uppercase tracking-wider text-slate-500 mb-1">
                 Texture Size
               </label>
-              <div className="grid grid-cols-3 gap-1">
-                {([256, 512, 1024] as const).map((sz) => (
+              <div className="grid grid-cols-5 gap-1">
+                {([256, 512, 1024, 2048, 4096] as const).map((sz) => (
                   <button
                     key={sz}
                     type="button"
                     onClick={() => setTextureSize(sz)}
-                    className={`py-1 rounded-lg text-xs font-mono border transition ${
+                    className={`py-1 rounded-lg text-[10px] font-mono border transition ${
                       textureSize === sz
                         ? 'bg-pitch-500/20 border-pitch-500/50 text-pitch-300 font-semibold'
                         : 'bg-surface-2 border-white/10 text-slate-400 hover:text-white'

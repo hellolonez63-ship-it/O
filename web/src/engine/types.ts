@@ -70,9 +70,11 @@ export interface Rx3ParsedTextures {
   isMobileLayout: boolean;
 }
 
+export type TextureSize = 256 | 512 | 1024 | 2048 | 4096;
+
 export interface ConversionOptions {
   ballId: number;
-  textureSize: 256 | 512 | 1024;
+  textureSize: TextureSize;
   radius: number;
   keepSourceScale: boolean;
   flipV: boolean;

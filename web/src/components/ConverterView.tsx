@@ -11,18 +11,20 @@ import {
   FileCode2,
   Image as ImageIcon,
   Layers,
+  Loader2,
   RefreshCw,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import {
-  buildBallZipBlob,
+  buildMultiSlotZipBlob,
   convertToMobileRx3,
   triggerDownload,
 } from '../engine/converter';
 import { generateDemoBallAssets, generateUvSphere } from '../engine/geometry';
 import {
+  ALL_ACCEPT_ATTR,
   classifyDroppedFiles,
   decodeImageFile,
   loadAnyModelFile,
@@ -35,6 +37,7 @@ import type {
   ConversionResult,
   MeshData,
   RgbaImage,
+  TextureSize,
 } from '../engine/types';
 import { Viewport3D, type ViewportMeshInput } from './Viewport3D';
 
@@ -81,6 +84,10 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
   const [autoNormalSmooth, setAutoNormalSmooth] = useState(1);
   const [autoNormalInvert, setAutoNormalInvert] = useState(false);
   const [options, setOptions] = useState<ConversionOptions>(DEFAULT_OPTIONS);
+  const [slotMode, setSlotMode] = useState<'single' | 'range'>('single');
+  const [rangeStart, setRangeStart] = useState(1);
+  const [rangeEnd, setRangeEnd] = useState(50);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'compiled' | 'source'>('compiled');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,11 +129,15 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
     return normalImg;
   }, [autoNormalEnabled, colorImg, autoNormalStrength, autoNormalSmooth, autoNormalInvert, normalImg]);
 
-  // Compile Mobile RX3 live whenever inputs/options change
+  // Compile Mobile RX3 live for preview (capped at 1024px so 2048/4096 never lag UI; full res compiled on download!)
   const compiled = useMemo<{ result: ConversionResult | null; compileError: string | null }>(() => {
     if (!mesh || !colorImg) return { result: null, compileError: null };
     try {
-      const res = convertToMobileRx3(mesh, colorImg, effectiveNormalImg, options);
+      const previewTexSize = (Math.min(options.textureSize, 1024) as TextureSize);
+      const res = convertToMobileRx3(mesh, colorImg, effectiveNormalImg, {
+        ...options,
+        textureSize: previewTexSize,
+      });
       return { result: res, compileError: null };
     } catch (err) {
       return {
@@ -189,6 +200,9 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
     try {
       const classified = await classifyDroppedFiles(files);
       const messages: string[] = [];
+      if (classified.unpackedZips.length > 0) {
+        messages.push(`Unpacked ${classified.unpackedZips.join(', ')}`);
+      }
 
       let nextMesh = mesh;
       let nextColor = colorImg;
@@ -196,7 +210,11 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
 
       // 1. Model file
       if (classified.modelFile) {
-        const bundle = await loadAnyModelFile(classified.modelFile, classified.mtlFile);
+        const bundle = await loadAnyModelFile(
+          classified.modelFile,
+          classified.mtlFile,
+          classified.companionMap,
+        );
         nextMesh = bundle.mesh;
         messages.push(`Model: ${classified.modelFile.name}`);
         if (bundle.mesh.extractedColor && !classified.colorFile && !classified.rx3TextureFile) {
@@ -278,10 +296,86 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
     setNotice('Loaded procedural 32-panel FIFA Demo Ball');
   };
 
+  const activeBallIds = useMemo<number[]>(() => {
+    if (slotMode === 'single') return [Math.max(0, Math.floor(options.ballId))];
+    const lo = Math.max(0, Math.min(rangeStart, rangeEnd));
+    const hi = Math.min(lo + 199, Math.max(rangeStart, rangeEnd));
+    const ids: number[] = [];
+    for (let i = lo; i <= hi; i++) ids.push(i);
+    return ids;
+  }, [slotMode, options.ballId, rangeStart, rangeEnd]);
+
+  // Estimate uncompressed texture RX3 bytes (2 textures * w*h*4 * 4/3 mips)
+  const estTexBytes = useMemo(() => {
+    const s = options.textureSize;
+    return Math.round(2 * s * s * 4 * 1.334);
+  }, [options.textureSize]);
+
+  const compileFullResolution = async (): Promise<ConversionResult | null> => {
+    if (!mesh || !colorImg) return null;
+    if (options.textureSize <= 1024 && compiled.result) {
+      return compiled.result;
+    }
+    setExportStatus(`Building ${options.textureSize}×${options.textureSize} RGBA8 mipmaps...`);
+    await new Promise((r) => setTimeout(r, 20));
+    return convertToMobileRx3(mesh, colorImg, effectiveNormalImg, options);
+  };
+
   const handleDownloadZip = async () => {
-    if (!compiled.result) return;
-    const blob = await buildBallZipBlob(compiled.result, options.includeFolderPath);
-    triggerDownload(blob, `fifa16_mobile_ball_${options.ballId}.zip`);
+    if (!mesh || !colorImg) return;
+    setError(null);
+    try {
+      const full = await compileFullResolution();
+      if (!full) return;
+      const count = activeBallIds.length;
+      setExportStatus(
+        count > 1
+          ? `Packing ${count} slots (${count * 2} .rx3 files)...`
+          : 'Packing ZIP archive...',
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const blob = await buildMultiSlotZipBlob(
+        full.modelBytes,
+        full.textureBytes,
+        activeBallIds,
+        options.includeFolderPath,
+        (pct) => {
+          if (count > 1 || options.textureSize >= 2048) {
+            setExportStatus(`Compressing ZIP (${pct}%)...`);
+          }
+        },
+      );
+      const zipName =
+        count > 1
+          ? `fifa16_mobile_balls_${activeBallIds[0]}-${activeBallIds[activeBallIds.length - 1]}_${options.textureSize}px.zip`
+          : `fifa16_mobile_ball_${activeBallIds[0]}_${options.textureSize}px.zip`;
+      triggerDownload(blob, zipName);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportStatus(null);
+    }
+  };
+
+  const handleDownloadSingleFile = async (kind: 'model' | 'textures') => {
+    if (!mesh || !colorImg) return;
+    setError(null);
+    try {
+      if (kind === 'model' && compiled.result) {
+        triggerDownload(compiled.result.modelBytes, compiled.result.modelFileName);
+        return;
+      }
+      const full = await compileFullResolution();
+      if (!full) return;
+      triggerDownload(
+        kind === 'model' ? full.modelBytes : full.textureBytes,
+        kind === 'model' ? full.modelFileName : full.textureFileName,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExportStatus(null);
+    }
   };
 
   const handleCopyInstallPath = async () => {
@@ -398,10 +492,10 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-100">
-                  Drop 3D model + textures here
+                  Drop .ZIP archive, 3D model, or textures
                 </p>
                 <p className="text-[11px] text-slate-400 font-mono truncate mt-0.5">
-                  .glb .obj .fbx .stl .ply .dae .3ds .rx3 · .png .jpg .dds .tga
+                  .zip .glb .gltf .obj .fbx .usdz .3mf .stl .ply .dae .3ds .rx3 + 6 more
                 </p>
               </div>
             </button>
@@ -409,7 +503,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
               ref={anyInputRef}
               type="file"
               multiple
-              accept=".rx3,.glb,.gltf,.obj,.mtl,.fbx,.stl,.ply,.dae,.3ds,.png,.jpg,.jpeg,.webp,.dds,.tga,.bmp,.gif,.svg"
+              accept={ALL_ACCEPT_ATTR}
               className="hidden"
               onChange={(e) => {
                 if (e.target.files) handleUniversalFiles(Array.from(e.target.files));
@@ -687,16 +781,43 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
           </div>
 
           {/* Section 2: Export Settings */}
-          <div className="pt-2 border-t border-white/[0.07]">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">
+          <div className="pt-2 border-t border-white/[0.07] space-y-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               2. FIFA 16 Mobile Output Settings
             </h2>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              {/* Ball ID */}
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Ball Slot ID</label>
-                <div className="flex items-center gap-1">
+            {/* Ball Slot IDs: Single OR Multi-Slot Range (e.g. 1-50) */}
+            <div className="rounded-xl bg-surface-2/80 border border-white/[0.07] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-300">Ball Slot IDs</span>
+                <div className="flex items-center p-0.5 rounded-lg bg-surface-0 border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setSlotMode('single')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition ${
+                      slotMode === 'single'
+                        ? 'bg-pitch-500/20 text-pitch-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Single ID
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSlotMode('range')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium transition ${
+                      slotMode === 'range'
+                        ? 'bg-pitch-500/20 text-pitch-300'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Range (1–50+)
+                  </button>
+                </div>
+              </div>
+
+              {slotMode === 'single' ? (
+                <div className="flex items-center gap-2">
                   <input
                     type="number"
                     min={0}
@@ -708,41 +829,115 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
                         ballId: Math.max(0, parseInt(e.target.value || '0', 10) || 0),
                       }))
                     }
-                    className="w-full rounded-lg bg-surface-2 border border-white/10 focus:border-pitch-500/60 focus:outline-none px-2.5 py-1.5 text-sm font-mono text-white"
+                    className="w-24 rounded-lg bg-surface-0 border border-white/10 focus:border-pitch-500/60 focus:outline-none px-2.5 py-1.5 text-sm font-mono text-white"
                   />
+                  <span className="text-[11px] font-mono text-slate-400 truncate">
+                    ball_{options.ballId}.rx3 + ball_{options.ballId}_textures.rx3
+                  </span>
                 </div>
-                <p className="text-[10px] text-slate-500 font-mono mt-1 truncate">
-                  ball_{options.ballId}.rx3
-                </p>
-              </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">From ID</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={9999}
+                        value={rangeStart}
+                        onChange={(e) =>
+                          setRangeStart(Math.max(0, parseInt(e.target.value || '0', 10) || 0))
+                        }
+                        className="w-full rounded-lg bg-surface-0 border border-white/10 focus:border-pitch-500/60 focus:outline-none px-2.5 py-1.5 text-sm font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-500 mb-0.5">To ID</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={9999}
+                        value={rangeEnd}
+                        onChange={(e) =>
+                          setRangeEnd(Math.max(0, parseInt(e.target.value || '0', 10) || 0))
+                        }
+                        className="w-full rounded-lg bg-surface-0 border border-white/10 focus:border-pitch-500/60 focus:outline-none px-2.5 py-1.5 text-sm font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { label: '1–10', a: 1, b: 10 },
+                      { label: '1–25', a: 1, b: 25 },
+                      { label: '1–50', a: 1, b: 50 },
+                      { label: '0–50', a: 0, b: 50 },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => {
+                          setRangeStart(p.a);
+                          setRangeEnd(p.b);
+                        }}
+                        className="px-2 py-0.5 rounded bg-surface-0 hover:bg-surface-3 border border-white/10 text-[10px] font-mono text-slate-300 transition"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] font-mono text-pitch-300/90">
+                    Outputs ball_{activeBallIds[0]} … ball_{activeBallIds[activeBallIds.length - 1]}{' '}
+                    ({activeBallIds.length * 2} .rx3 files in ZIP)
+                  </p>
+                </div>
+              )}
+            </div>
 
-              {/* Texture Resolution */}
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Texture Size (RGBA8)</label>
-                <div className="grid grid-cols-3 gap-1">
-                  {([256, 512, 1024] as const).map((sz) => (
-                    <button
-                      key={sz}
-                      type="button"
-                      onClick={() => setOptions((o) => ({ ...o, textureSize: sz }))}
-                      className={`py-1.5 rounded-lg text-xs font-mono border transition ${
-                        options.textureSize === sz
-                          ? 'bg-pitch-500/20 border-pitch-500/50 text-pitch-300 font-semibold'
-                          : 'bg-surface-2 border-white/10 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {sz}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  {options.textureSize === 512 ? 'Stock mobile default' : options.textureSize === 1024 ? 'HD (~11 MB tex)' : 'Compact (~0.7 MB)'}
-                </p>
+            {/* Texture Resolution: 256, 512, 1024, 2048, 4096 */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] text-slate-400">Texture Quality (RGBA8 + Mips)</label>
+                <span className="text-[10px] font-mono text-slate-400">
+                  ~{formatBytes(estTexBytes)} / slot
+                </span>
               </div>
+              <div className="grid grid-cols-5 gap-1">
+                {([256, 512, 1024, 2048, 4096] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setOptions((o) => ({ ...o, textureSize: sz }))}
+                    className={`py-1.5 rounded-lg text-[11px] font-mono border transition ${
+                      options.textureSize === sz
+                        ? 'bg-pitch-500/20 border-pitch-500/50 text-pitch-300 font-semibold'
+                        : 'bg-surface-2 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1">
+                {options.textureSize === 256 && 'Compact (~0.7 MB) — ultra lightweight'}
+                {options.textureSize === 512 && 'Stock FIFA 16 Mobile default (~2.7 MB)'}
+                {options.textureSize === 1024 && 'HD (~11.2 MB) — crisp on modern phones'}
+                {options.textureSize === 2048 && '2K Ultra HD (~44.7 MB) — built at full res on download'}
+                {options.textureSize === 4096 && '4K Max (~179 MB) — huge uncompressed RGBA8, best for single slot'}
+              </p>
+              {slotMode === 'range' && activeBallIds.length * estTexBytes > 400 * 1024 * 1024 && (
+                <div className="mt-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  <span>
+                    {activeBallIds.length} slots × {options.textureSize}px is ~
+                    {formatBytes(activeBallIds.length * estTexBytes)} raw! Use 512px or 1024px for
+                    large 1–50 packs so your phone doesn&apos;t run out of memory.
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Radius */}
-            <div className="mt-2.5 flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5">
               <div className="flex-1">
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] text-slate-400">
@@ -825,22 +1020,34 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
           <div className="pt-2 border-t border-white/[0.07] space-y-2.5">
             <button
               type="button"
-              disabled={!compiled.result}
+              disabled={!compiled.result || exportStatus !== null}
               onClick={handleDownloadZip}
-              className="w-full py-2.5 px-4 rounded-xl bg-pitch-500 hover:bg-pitch-400 active:scale-[0.99] disabled:opacity-40 disabled:pointer-events-none text-surface-0 font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pitch-500/20 transition"
+              className="w-full py-2.5 px-4 rounded-xl bg-pitch-500 hover:bg-pitch-400 active:scale-[0.99] disabled:opacity-50 disabled:pointer-events-none text-surface-0 font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pitch-500/20 transition"
             >
-              <Archive className="w-4 h-4" />
-              Download Mobile RX3 Pack (.ZIP)
+              {exportStatus ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>{exportStatus}</span>
+                </>
+              ) : (
+                <>
+                  <Archive className="w-4 h-4" />
+                  <span>
+                    {slotMode === 'range' && activeBallIds.length > 1
+                      ? `Download Balls ${activeBallIds[0]}–${activeBallIds[activeBallIds.length - 1]} (.ZIP)`
+                      : `Download Mobile RX3 (.ZIP · ${options.textureSize}px)`}
+                  </span>
+                </>
+              )}
             </button>
 
             {compiled.result && (
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDownload(compiled.result!.modelBytes, compiled.result!.modelFileName)
-                  }
-                  className="py-2 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 border border-white/10 text-xs text-slate-200 flex items-center justify-between gap-1.5 transition"
+                  disabled={exportStatus !== null}
+                  onClick={() => handleDownloadSingleFile('model')}
+                  className="py-2 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 disabled:opacity-50 border border-white/10 text-xs text-slate-200 flex items-center justify-between gap-1.5 transition"
                 >
                   <span className="font-mono truncate">{compiled.result.modelFileName}</span>
                   <span className="text-[10px] font-mono text-pitch-400 shrink-0 flex items-center gap-1">
@@ -851,14 +1058,13 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDownload(compiled.result!.textureBytes, compiled.result!.textureFileName)
-                  }
-                  className="py-2 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 border border-white/10 text-xs text-slate-200 flex items-center justify-between gap-1.5 transition"
+                  disabled={exportStatus !== null}
+                  onClick={() => handleDownloadSingleFile('textures')}
+                  className="py-2 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 disabled:opacity-50 border border-white/10 text-xs text-slate-200 flex items-center justify-between gap-1.5 transition"
                 >
                   <span className="font-mono truncate">_textures.rx3</span>
                   <span className="text-[10px] font-mono text-pitch-400 shrink-0 flex items-center gap-1">
-                    {formatBytes(compiled.result.stats.textureBytesSize)}
+                    {formatBytes(estTexBytes)}
                     <Download className="w-3 h-3" />
                   </span>
                 </button>

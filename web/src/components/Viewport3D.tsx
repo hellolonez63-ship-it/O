@@ -496,7 +496,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           </div>
           <p className="text-sm font-medium text-slate-200 max-w-md">{emptyHint}</p>
           <p className="text-xs text-slate-500 mt-1.5 font-mono">
-            .rx3 · .glb · .gltf · .obj · .fbx · .stl · .ply · .dae · .3ds · .dds · .png · .tga
+            .zip · .rx3 · .glb · .gltf · .obj · .fbx · .usdz · .3mf · .stl · .ply · .dae · .3ds · .dds · .png · .tga
           </p>
         </div>
       )}
