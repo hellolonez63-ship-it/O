@@ -11,23 +11,151 @@ jobs:
       - name: Checkout workflow repo
         uses: actions/checkout@v4
 
-      - name: Clone FIFA-3D-Importer-Exporter
+      - name: Download ball files from Google Drive
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip gdown
+          New-Item -ItemType Directory -Force -Path "work_input" | Out-Null
+          gdown "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk" -O "work_input\trionda_mexico.obj"
+          gdown "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk" -O "work_input\trionda_mexico.mtl"
+          gdown "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk" -O "work_input\ball951_c_bsm_alp.png"
+          gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
+          gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
+          Get-ChildItem "work_input"
+
+      - name: Clone FIFA-3D-Importer-Exporter and unpack libs
         shell: pwsh
         run: |
           git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
+          $addonDir = "FIFA-3D-Importer-Exporter\fifa_tools"
+          $libsTar = "$addonDir\libs\FIFA3D_Libs.tar.gz"
+          if (Test-Path $libsTar) {
+            tar -xzf $libsTar -C $addonDir
+          }
 
-      - name: Read fifa_rx3 builder source lines
+      - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
         run: |
-          python -c "
-          def dump(path, start, end):
-              print(f'=== {path} ({start}-{end}) ===')
-              with open(path, 'r', encoding='utf-8', errors='replace') as f:
-                  lines = f.readlines()
-              for idx in range(start - 1, min(end, len(lines))):
-                  print(f'{idx+1}: {lines[idx].rstrip()}')
+          $blenderVer = "3.6.13"
+          $zipPath = "$env:RUNNER_TEMP\blender.zip"
+          Invoke-WebRequest -Uri "https://download.blender.org/release/Blender3.6/blender-$blenderVer-windows-x64.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:RUNNER_TEMP\blender_dir" -Force
+          $blenderRoot = Get-ChildItem "$env:RUNNER_TEMP\blender_dir" | Select-Object -First 1
+          $pyExe = Get-ChildItem "$($blenderRoot.FullName)" -Filter "python.exe" -Recurse | Select-Object -First 1
+          & $pyExe.FullName -m ensurepip --upgrade
+          & $pyExe.FullName -m pip install --upgrade pip pythonnet pillow
+          "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-          dump('FIFA-3D-Importer-Exporter/fifa_tools/scripts/fifa3D_main.py', 288, 375)
-          dump('FIFA-3D-Importer-Exporter/fifa_tools/scripts/fifa3D_main.py', 990, 1272)
-          dump('FIFA-3D-Importer-Exporter/fifa_tools/scripts/fifa3D_operators.py', 1332, 1548)
-          "
+      - name: Convert PNGs to DDS and export RX3 via Blender
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
+          @'
+          import os, sys, shutil, clr, bpy
+          from PIL import Image
+
+          repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
+          addon_dir = os.path.join(repo_dir, "fifa_tools")
+          work_in = os.path.abspath("work_input")
+          work_out = os.path.abspath("work_output") + os.sep
+          sys.path.insert(0, repo_dir)
+
+          for dll in ["FIFALibrary_v22.06.29_x64.dll", "SE7EN.dll", "BCnEncoderNet45.dll"]:
+              p = os.path.join(addon_dir, dll)
+              if os.path.exists(p):
+                  clr.AddReference(p)
+
+          from System.IO import FileStream, FileMode
+          from BCnEncoder.Encoder import BcEncoder, CompressionQuality
+          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat
+
+          def png_to_dds(png_path, dds_path):
+              im = Image.open(png_path).convert("RGBA")
+              w, h = im.size
+              raw = im.tobytes()
+              enc = BcEncoder()
+              enc.OutputOptions.GenerateMipMaps = True
+              enc.OutputOptions.Quality = CompressionQuality.Balanced
+              enc.OutputOptions.Format = CompressionFormat.Bc3
+              enc.OutputOptions.FileFormat = OutputFileFormat.Dds
+              fs = FileStream(dds_path, FileMode.Create)
+              try:
+                  enc.EncodeRawBytes(raw, w, h, CompressionFormat.Rgba, fs)
+              finally:
+                  fs.Close()
+              print("Encoded DDS:", dds_path)
+
+          tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
+          dds_paths = {}
+          for t in tex_names:
+              dds_p = os.path.join(work_in, t + ".dds")
+              png_to_dds(os.path.join(work_in, t + ".png"), dds_p)
+              dds_paths[t] = dds_p
+
+          import fifa_tools
+          fifa_tools.register()
+
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          bpy.ops.import_scene.obj(filepath=os.path.join(work_in, "trionda_mexico.obj"))
+
+          bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
+          ball_empty = bpy.context.active_object
+          ball_empty.name = "BALL"
+
+          meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+          for m in meshes:
+              m.parent = ball_empty
+              if not m.data.materials:
+                  mat = bpy.data.materials.new(name="ball_951_mat")
+                  m.data.materials.append(mat)
+              mat = m.data.materials[0]
+              mat.use_nodes = True
+              nodes = mat.node_tree.nodes
+              nodes.clear()
+              bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+              out_node = nodes.new("ShaderNodeOutputMaterial")
+              mat.node_tree.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+              img_c = bpy.data.images.load(dds_paths["ball951_c_bsm_alp"])
+              tex_c = nodes.new("ShaderNodeTexImage")
+              tex_c.image = img_c
+              mat.node_tree.links.new(tex_c.outputs["Color"], bsdf.inputs["Base Color"])
+
+              img_n = bpy.data.images.load(dds_paths["ball951_n_nrm"])
+              tex_n = nodes.new("ShaderNodeTexImage")
+              tex_n.image = img_n
+              nrm_map = nodes.new("ShaderNodeNormalMap")
+              mat.node_tree.links.new(tex_n.outputs["Color"], nrm_map.inputs["Color"])
+              mat.node_tree.links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+              img_s = bpy.data.images.load(dds_paths["ball951_s_srm"])
+              tex_s = nodes.new("ShaderNodeTexImage")
+              tex_s.image = img_s
+              mat.node_tree.links.new(tex_s.outputs["Color"], bsdf.inputs["Specular"])
+
+          scn = bpy.context.scene
+          scn.trophy_export_flag = True
+          scn.file_id = 951
+          scn.export_path = work_out
+
+          res_export = bpy.ops.mesh.fifa_export()
+          res_tex = bpy.ops.mesh.texture_export()
+          print("fifa_export result:", res_export, "texture_export result:", res_tex)
+
+          trophy_rx3 = os.path.join(work_out, "trophy-ball_951.rx3")
+          ball_rx3 = os.path.join(work_out, "ball_951.rx3")
+          if os.path.exists(trophy_rx3) and not os.path.exists(ball_rx3):
+              shutil.copy2(trophy_rx3, ball_rx3)
+
+          print("Generated files in work_output:", os.listdir(work_out))
+          '@ | Set-Content -Path "build_ball.py" -Encoding UTF8
+
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python "build_ball.py"
+          Get-ChildItem "work_output"
+
+      - name: Upload built RX3 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fifa16-ball-951-rx3
+          path: work_output/
