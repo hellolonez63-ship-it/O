@@ -46,19 +46,42 @@ jobs:
           & $pyExe.FullName -m pip install --upgrade pip pythonnet
           "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Load DLLs and inspect fifa_tools / FIFALibrary
+      - name: Inspect C# DLL namespaces and fifa_tools RX3 exporter
         shell: pwsh
         run: |
-          & $env:BLENDER_EXE --background --python-expr "
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python-expr "
           import os, sys, clr
+          from System.Reflection import Assembly
+
           repo_dir = os.path.abspath('FIFA-3D-Importer-Exporter')
           libs_dir = os.path.join(repo_dir, 'fifa_tools')
           sys.path.insert(0, repo_dir)
+
+          lines = []
           for dll in ['FIFALibrary_v22.06.29_x64.dll', 'SE7EN.dll', 'BCnEncoderNet45.dll']:
               p = os.path.join(libs_dir, dll)
               if os.path.exists(p):
                   clr.AddReference(p)
-                  print('Loaded:', dll)
-          import FifaLibrary
-          print('FifaLibrary members:', [x for x in dir(FifaLibrary) if not x.startswith('_')])
+                  asm = Assembly.LoadFrom(p)
+                  types = [t.FullName for t in asm.GetTypes() if t.IsPublic]
+                  lines.append(f'=== {dll} ({len(types)} public types) ===')
+                  lines.extend(types[:80])
+
+          lines.append('=== fifa_tools files ===')
+          for root, _, files in os.walk(libs_dir):
+              for fn in files:
+                  if fn.endswith('.py'):
+                      lines.append(os.path.relpath(os.path.join(root, fn), repo_dir))
+
+          out = '\n'.join(lines)
+          print(out)
+          with open('rx3-inspect.txt', 'w', encoding='utf-8') as f:
+              f.write(out + '\n')
           "
+
+      - name: Upload inspection log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rx3-inspect
+          path: rx3-inspect.txt
