@@ -46,42 +46,47 @@ jobs:
           & $pyExe.FullName -m pip install --upgrade pip pythonnet
           "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Inspect C# DLL namespaces and fifa_tools RX3 exporter
+      - name: Inspect Rx3File API and fifa_tools RX3 code
         shell: pwsh
         run: |
           & $env:BLENDER_EXE --background --python-exit-code 1 --python-expr "
           import os, sys, clr
-          from System.Reflection import Assembly
 
           repo_dir = os.path.abspath('FIFA-3D-Importer-Exporter')
+          scripts_dir = os.path.join(repo_dir, 'fifa_tools', 'scripts')
           libs_dir = os.path.join(repo_dir, 'fifa_tools')
-          sys.path.insert(0, repo_dir)
-
-          lines = []
           for dll in ['FIFALibrary_v22.06.29_x64.dll', 'SE7EN.dll', 'BCnEncoderNet45.dll']:
               p = os.path.join(libs_dir, dll)
               if os.path.exists(p):
                   clr.AddReference(p)
-                  asm = Assembly.LoadFrom(p)
-                  types = [t.FullName for t in asm.GetTypes() if t.IsPublic]
-                  lines.append(f'=== {dll} ({len(types)} public types) ===')
-                  lines.extend(types[:80])
 
-          lines.append('=== fifa_tools files ===')
-          for root, _, files in os.walk(libs_dir):
-              for fn in files:
-                  if fn.endswith('.py'):
-                      lines.append(os.path.relpath(os.path.join(root, fn), repo_dir))
+          from FIFALibrary22.Rx3 import Rx3File, Texture, SimpleMesh, Material
+          from FIFALibrary22.Dds import DdsUtil
+
+          lines = []
+          for cls in [Rx3File, Texture, SimpleMesh, Material, DdsUtil]:
+              members = [m for m in dir(cls) if not m.startswith('_')]
+              lines.append(f'=== {cls.__name__} ===')
+              lines.append(', '.join(members))
+
+          for fn in ['fifa3D_functions.py', 'fifa3D_operators.py', 'fifa3D_main.py', 'fifa3D_se7en.py']:
+              fp = os.path.join(scripts_dir, fn)
+              if os.path.exists(fp):
+                  lines.append(f'=== {fn} (rx3/Rx3/export/save/Texture lines) ===')
+                  with open(fp, 'r', encoding='utf-8', errors='replace') as f:
+                      for idx, line in enumerate(f, 1):
+                          if any(k in line for k in ['rx3', 'RX3', 'Rx3', 'export', 'Export', 'Texture', 'Save', 'save', 'Write', 'write']):
+                              lines.append(f'{idx}: {line.rstrip()}')
 
           out = '\n'.join(lines)
           print(out)
-          with open('rx3-inspect.txt', 'w', encoding='utf-8') as f:
+          with open('rx3-methods.txt', 'w', encoding='utf-8') as f:
               f.write(out + '\n')
           "
 
-      - name: Upload inspection log
+      - name: Upload RX3 methods log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rx3-inspect
-          path: rx3-inspect.txt
+          name: rx3-methods
+          path: rx3-methods.txt
