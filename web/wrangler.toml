@@ -1,7 +1,7 @@
 # Cloudflare Workers Static Assets configuration
 # Deploy via GitHub integration (Root directory: web, Build: npm run build, Deploy: npx wrangler deploy)
 # or CLI: cd web && npm run deploy:cf
-name = "fifa16-rx3-studio"
+name = "rx3-converter"
 compatibility_date = "2026-01-01"
 
 [assets]
