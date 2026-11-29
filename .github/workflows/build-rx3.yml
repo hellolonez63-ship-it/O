@@ -30,7 +30,7 @@ jobs:
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
-          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Filter "*.dll" -Recurse
+          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Recurse | Select-Object FullName
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -70,17 +70,21 @@ jobs:
           work_in = os.path.abspath("work_input")
           work_out = os.path.abspath("work_output") + os.sep
 
+          dll_paths = []
           dll_dirs = set()
           for search_root in [addon_appdata_dir, addon_repo_dir, repo_dir]:
               if os.path.isdir(search_root):
                   for root, _, files in os.walk(search_root):
-                      if any(f.lower().endswith(".dll") for f in files):
-                          dll_dirs.add(root)
-                          if hasattr(os, "add_dll_directory"):
-                              try:
-                                  os.add_dll_directory(root)
-                              except Exception:
-                                  pass
+                      for f in files:
+                          if f.lower().endswith(".dll"):
+                              full_dll = os.path.join(root, f)
+                              dll_paths.append(full_dll)
+                              dll_dirs.add(root)
+                      if any(f.lower().endswith(".dll") for f in files) and hasattr(os, "add_dll_directory"):
+                          try:
+                              os.add_dll_directory(root)
+                          except Exception:
+                              pass
 
           for d in sorted(dll_dirs):
               if d not in sys.path:
@@ -153,14 +157,17 @@ jobs:
           bpy.ops.wm.read_factory_settings(use_empty=True)
           log("Factory settings loaded")
 
-          orig_cwd = os.getcwd()
-          first_dll_dir = sorted(dll_dirs)[0] if dll_dirs else repo_dir
-          try:
-              os.chdir(first_dll_dir)
-              import fifa_tools
-              fifa_tools.register()
-          finally:
-              os.chdir(orig_cwd)
+          import clr
+          from System.Reflection import Assembly
+          for dll_file in sorted(set(dll_paths)):
+              try:
+                  asm = Assembly.LoadFrom(dll_file)
+                  log(f"Loaded assembly: {asm.GetName().Name} from {dll_file}")
+              except Exception as ex:
+                  log(f"Skip LoadFrom {dll_file}: {ex}")
+
+          import fifa_tools
+          fifa_tools.register()
           log("fifa_tools registered")
 
           obj_path = os.path.join(work_in, "trionda_mexico.obj")
