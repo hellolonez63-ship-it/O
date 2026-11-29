@@ -2,6 +2,41 @@ name: Build FIFA 16 RX3 (Windows)
 
 on:
   workflow_dispatch:
+    inputs:
+      ball_id:
+        description: "Ball ID used for file naming (e.g. 951 -> ball_951.rx3)"
+        required: false
+        default: "951"
+      model_url:
+        description: "Google Drive share URL of the model (.obj or .glb)"
+        required: false
+        default: "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk"
+      texture_url_1:
+        description: "Google Drive URL of the DIFFUSE texture (.png or .dds)"
+        required: false
+        default: "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk"
+      texture_url_2:
+        description: "Google Drive URL of the NORMAL texture (.png or .dds)"
+        required: false
+        default: "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk"
+      texture_url_3:
+        description: "Google Drive URL of the SPECULAR texture (.png or .dds)"
+        required: false
+        default: "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk"
+      mtl_url:
+        description: "Google Drive URL of the .mtl material library (optional, OBJ only)"
+        required: false
+        default: "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk"
+      textures_from_gltf:
+        description: "Extract textures from the .glb materials instead of downloading them"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  # Pin the addon so the patch in fifa16_rx3/patch_addon.py always applies cleanly.
+  ADDON_REPO: https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
+  ADDON_REF: 6d20958eb5a4da20e1e365b5b8460ea9bcf09ac7
 
 jobs:
   build-rx3:
@@ -10,34 +45,90 @@ jobs:
       - name: Checkout workflow repo
         uses: actions/checkout@v4
 
-      - name: Download ball files from Google Drive
+      - name: Download model + textures from Google Drive
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip gdown
+          python -m pip install --quiet gdown
           New-Item -ItemType Directory -Force -Path "work_input" | Out-Null
-          gdown "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk" -O "work_input\trionda_mexico.obj"
-          gdown "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk" -O "work_input\trionda_mexico.mtl"
-          gdown "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk" -O "work_input\ball951_c_bsm_alp.png"
-          gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
-          gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
+          $modelUrl = "${{ github.event.inputs.model_url }}"
+          $mtlUrl = "${{ github.event.inputs.mtl_url }}"
+          $urls = @(
+            $modelUrl,
+            "${{ github.event.inputs.texture_url_1 }}",
+            "${{ github.event.inputs.texture_url_2 }}",
+            "${{ github.event.inputs.texture_url_3 }}"
+          )
+          function Get-DriveFile([string]$url, [string]$out) {
+            # extract the file id from a /file/d/<id>/... share link
+            $id = $null
+            if ($url -match '/file/d/([A-Za-z0-9_-]{10,})') { $id = $Matches[1] }
+            elseif ($url -match 'id=([A-Za-z0-9_-]{10,})') { $id = $Matches[1] }
+            if (-not $id) { $id = $url.Trim() }
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              Write-Host "Downloading $url (id=$id) -> $out (attempt $attempt)"
+              python -m gdown "$id" -O $out
+              if ($LASTEXITCODE -eq 0) { return }
+              Start-Sleep -Seconds 5
+            }
+            throw "gdown failed for $url"
+          }
+          $i = 0
+          foreach ($u in $urls) {
+            if (-not $u) { continue }
+            $i++
+            if ($i -eq 1) { $out = "work_input\model" } else { $out = "work_input\texture_$($i-1)" }
+            Get-DriveFile $u $out
+          }
+          # restore real extensions (gdown strips them for /file/d/ links)
+          $bytes = [System.IO.File]::ReadAllBytes("work_input\model")[0..3]
+          $modelPath = "work_input\model.obj"
+          if ($bytes[0] -eq 0x67 -and $bytes[1] -eq 0x6C -and $bytes[2] -eq 0x54 -and $bytes[3] -eq 0x46) {
+            Rename-Item "work_input\model" "model.glb"      # 'glTF' magic
+            $modelPath = "work_input\model.glb"
+          } else {
+            Rename-Item "work_input\model" "model.obj"
+            # OBJ files reference their .mtl by name; fetch it if an URL was given
+            if ($mtlUrl) {
+              $mtllib = (Select-String -Path "work_input\model.obj" -Pattern "^mtllib\s+(.+)$" |
+                         Select-Object -First 1).Matches[0].Groups[1].Value.Trim()
+              if (-not $mtllib) { $mtllib = "model.mtl" }
+              Write-Host "Fetching material library $mtllib"
+              try { Get-DriveFile $mtlUrl "work_input\$mtllib" }
+              catch { Write-Host "WARNING: mtl download failed (not fatal, materials are not required)" }
+            }
+          }
+          foreach ($t in Get-ChildItem work_input\texture_* -File -ErrorAction SilentlyContinue) {
+            $b = [System.IO.File]::ReadAllBytes($t.FullName)[0..3]
+            if ($b[0] -eq 0x44 -and $b[1] -eq 0x44 -and $b[2] -eq 0x53 -and $b[3] -eq 0x20) {
+              Rename-Item $t.FullName "$($t.Name).dds"      # 'DDS ' magic
+            } else {
+              Rename-Item $t.FullName "$($t.Name).png"      # assume PNG
+            }
+          }
+          Get-ChildItem work_input | ForEach-Object { Write-Host "downloaded: $($_.Name) ($($_.Length) bytes)" }
+          "MODEL_PATH=$modelPath" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Clone FIFA-3D-Importer-Exporter, unpack libs, and patch DLL name
+      - name: Convert any PNG textures to mipmapped DXT DDS
         shell: pwsh
         run: |
-          git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
-          $addonDir = "FIFA-3D-Importer-Exporter\fifa_tools"
-          $scriptsDir = "$addonDir\scripts"
-          $libsTar = "$addonDir\libs\FIFA3D_Libs.tar.gz"
-          if (Test-Path $libsTar) {
-            tar -xzf $libsTar -C $addonDir
+          python -m pip install --upgrade pillow numpy
+          foreach ($t in Get-ChildItem work_input\texture_*.png -ErrorAction SilentlyContinue) {
+            # texture_1 = diffuse (alpha) -> DXT5, others -> DXT1
+            $fmt = if ($t.BaseName -eq "texture_1") { "DXT5" } else { "DXT1" }
+            python fifa16_rx3\dds_tools.py $t.FullName ($t.FullName -replace '\.png$', '.dds') --format $fmt --max-dim 1024
+            if ($LASTEXITCODE -ne 0) { throw "dds conversion failed for $($t.Name)" }
           }
-          $se7enPy = "$scriptsDir\fifa3D_se7en.py"
-          if (Test-Path $se7enPy) {
-            (Get-Content $se7enPy -Raw) -replace "FIFALibrary_v22\.02\.11_x64_Beta", "FIFALibrary_v22.06.29_x64" | Set-Content -Path $se7enPy -NoNewline
-          }
-          Get-ChildItem -Path $addonDir -Recurse | Select-Object -ExpandProperty FullName
 
-      - name: Install Blender, Pillow, and pythonnet
+      - name: Clone FIFA-3D-Importer-Exporter and patch Blender 2.7-era APIs
+        shell: pwsh
+        run: |
+          git clone --depth 1 $env:ADDON_REPO addon_repo
+          git -C addon_repo checkout $env:ADDON_REF
+          python fifa16_rx3\patch_addon.py addon_repo\fifa_tools
+          if ($LASTEXITCODE -ne 0) { throw "addon patch failed" }
+          Get-ChildItem -Recurse addon_repo\fifa_tools\scripts\fifa3D_main.py
+
+      - name: Install Blender 3.6 with Pillow and numpy
         shell: pwsh
         run: |
           $blenderVer = "3.6.13"
@@ -47,176 +138,85 @@ jobs:
           $blenderRoot = Get-ChildItem "$env:RUNNER_TEMP\blender_dir" | Select-Object -First 1
           $pyExe = Get-ChildItem "$($blenderRoot.FullName)" -Filter "python.exe" -Recurse | Select-Object -First 1
           & $pyExe.FullName -m ensurepip --upgrade
-          & $pyExe.FullName -m pip install --upgrade pip pythonnet pillow
-
-          $blenderAddonsDir = "$env:APPDATA\Blender Foundation\Blender\3.6\scripts\addons\fifa_tools"
-          New-Item -ItemType Directory -Force -Path $blenderAddonsDir | Out-Null
-          Copy-Item -Path "FIFA-3D-Importer-Exporter\fifa_tools\*" -Destination $blenderAddonsDir -Recurse -Force
-
+          & $pyExe.FullName -m pip install --upgrade pip pillow numpy
           "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Convert PNGs to DDS and export RX3 via Blender
+      - name: Export RX3 via Blender (convert_ball.py)
         shell: pwsh
         run: |
+          "=== export step start ===" | Out-File blender_log.txt
+          Write-Host "BLENDER_EXE = [$env:BLENDER_EXE]"
+          if (-not $env:BLENDER_EXE) { throw "BLENDER_EXE is empty - Blender install step did not export it" }
+          if (-not (Test-Path $env:BLENDER_EXE)) { throw "blender.exe not found at $env:BLENDER_EXE" }
+          Get-ChildItem work_input | ForEach-Object { Write-Host "input: $($_.Name) ($($_.Length) bytes)" }
+          $ballId = "${{ github.event.inputs.ball_id }}"
+          if (-not $ballId) { $ballId = "951" }
           New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
-          @'
-          import os, sys, types, shutil, struct, importlib, bpy
-          from PIL import Image
+          Write-Host "model path = [$env:MODEL_PATH]"
+          $bargs = @(
+            "--model", "$env:MODEL_PATH",
+            "--ball-id", $ballId,
+            "--out-dir", "work_output",
+            "--addon-dir", "addon_repo\fifa_tools"
+          )
+          if ("${{ github.event.inputs.textures_from_gltf }}" -eq "true") {
+            $bargs += @("--textures-from-gltf", "--max-dim", "1024")
+          } else {
+            # canonical FIFA texture names, in download order: diffuse, normal, specular
+            $names = @("ball${ballId}_c_bsm_alp", "ball${ballId}_n_nrm", "ball${ballId}_s_srm")
+            $i = 0
+            foreach ($t in (Get-ChildItem work_input\texture_*.dds | Sort-Object Name)) {
+              $name = if ($i -lt $names.Count) { $names[$i] } else { $t.BaseName }
+              $i++
+              Write-Host "texture slot: $name <- $($t.FullName)"
+              $bargs += @("--texture", "$name=$($t.FullName)")
+            }
+          }
+          "args: $($bargs -join ' ')" | Out-File blender_log.txt -Append
+          $blenderLog = @()
+          try {
+            & $env:BLENDER_EXE --version 2>&1 | Tee-Object -Variable vlog
+            $vlog | Out-File blender_log.txt -Append
+            "blender --version exit=$LASTEXITCODE" | Out-File blender_log.txt -Append
+            & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -Variable blenderLog
+            $blenderLog | Out-File blender_log.txt -Append
+          } catch {
+            "TERMINAL ERROR: $_" | Out-File blender_log.txt -Append
+            Write-Host "::error::Blender launch failed: $_"
+            exit 1
+          }
+          "=== export step end, exit=$LASTEXITCODE ===" | Out-File blender_log.txt -Append
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::BLENDER FAILED exit=$LASTEXITCODE"
+            # surface the last lines of the blender run as annotations (logs are not
+            # always retrievable via the API)
+            $tail = @($blenderLog | Select-Object -Last 15)
+            foreach ($line in $tail) { Write-Host ("::error::" + ($line -replace '%', '%25' -replace "`r", '')) }
+            exit 1
+          }
+          Get-ChildItem work_output
 
-          def log(msg):
-              print(msg, flush=True)
-
-          repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
-          addon_repo_dir = os.path.join(repo_dir, "fifa_tools")
-          scripts_dir = os.path.join(addon_repo_dir, "scripts")
-          work_in = os.path.abspath("work_input")
-          work_out = os.path.abspath("work_output") + os.sep
-
-          for base in [os.getcwd(), repo_dir, addon_repo_dir, scripts_dir]:
-              if os.path.isdir(base) and base not in sys.path:
-                  sys.path.insert(0, base)
-          for root, _, files in os.walk(addon_repo_dir):
-              if any(f.lower().endswith((".py", ".pyd", ".dll")) for f in files):
-                  if root not in sys.path:
-                      sys.path.insert(0, root)
-
-          ZERO_44 = bytes([0] * 44)
-          ZERO_4 = bytes([0] * 4)
-          DDS_MAGIC = bytes([0x44, 0x44, 0x53, 0x20])
-
-          def make_dds_argb8(rgba_bytes, w, h):
-              DDSD_CAPS = 0x1
-              DDSD_HEIGHT = 0x2
-              DDSD_WIDTH = 0x4
-              DDSD_PIXELFORMAT = 0x1000
-              DDSD_PITCH = 0x8
-              DDPF_RGB = 0x40
-              DDPF_ALPHAPIXELS = 0x1
-              DDSCAPS_TEXTURE = 0x1000
-
-              flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_PITCH
-              pitch = w * 4
-              bgra = bytearray(len(rgba_bytes))
-              bgra[0::4] = rgba_bytes[2::4]
-              bgra[1::4] = rgba_bytes[1::4]
-              bgra[2::4] = rgba_bytes[0::4]
-              bgra[3::4] = rgba_bytes[3::4]
-
-              header = struct.pack(
-                  "<4s7I44s2I4s5I5I",
-                  DDS_MAGIC, 124, flags, h, w, pitch, 0, 0,
-                  ZERO_44, 32, DDPF_RGB | DDPF_ALPHAPIXELS, ZERO_4, 32,
-                  0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
-                  DDSCAPS_TEXTURE, 0, 0, 0, 0
-              )
-              return header + bytes(bgra)
-
-          def png_to_dds(png_path, dds_path):
-              im = Image.open(png_path).convert("RGBA")
-              w, h = im.size
-              with open(dds_path, "wb") as f:
-                  f.write(make_dds_argb8(im.tobytes(), w, h))
-              log(f"Encoded DDS: {dds_path}")
-
-          tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
-          dds_paths = {}
-          for t in tex_names:
-              dds_p = os.path.join(work_in, t + ".dds")
-              png_to_dds(os.path.join(work_in, t + ".png"), dds_p)
-              dds_paths[t] = dds_p
-
-          bpy.ops.wm.read_factory_settings(use_empty=True)
-
-          import clr
-          lib_dll = os.path.join(addon_repo_dir, "FIFALibrary_v22.06.29_x64.dll")
-          if os.path.exists(lib_dll):
-              clr.AddReference(lib_dll)
-
-          # Ensure FIFALibrary20 resolves if present or exposed as a .NET namespace / module
-          if importlib.util.find_spec("FIFALibrary20") is None and "FIFALibrary20" not in sys.modules:
-              stub = types.ModuleType("FIFALibrary20")
-              for ns_name in ["FIFALibrary20", "FIFALibrary", "FIFA_Library"]:
-                  try:
-                      ns_mod = __import__(ns_name)
-                      for attr in dir(ns_mod):
-                          if not attr.startswith("__"):
-                              setattr(stub, attr, getattr(ns_mod, attr))
-                  except Exception:
-                      pass
-              sys.modules["FIFALibrary20"] = stub
-
-          import fifa_tools
-          fifa_tools.register()
-          log("fifa_tools registered")
-
-          obj_path = os.path.join(work_in, "trionda_mexico.obj")
-          bpy.ops.import_scene.obj(filepath=obj_path)
-          log("Imported OBJ")
-
-          bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
-          ball_empty = bpy.context.active_object
-          ball_empty.name = "BALL"
-
-          meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-          for m in meshes:
-              m.parent = ball_empty
-              if not m.data.materials:
-                  mat = bpy.data.materials.new(name="ball_951_mat")
-                  m.data.materials.append(mat)
-              mat = m.data.materials[0]
-              mat.use_nodes = True
-              nodes = mat.node_tree.nodes
-              nodes.clear()
-              bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-              out_node = nodes.new("ShaderNodeOutputMaterial")
-              mat.node_tree.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
-
-              img_c = bpy.data.images.load(dds_paths["ball951_c_bsm_alp"])
-              tex_c = nodes.new("ShaderNodeTexImage")
-              tex_c.image = img_c
-              mat.node_tree.links.new(tex_c.outputs["Color"], bsdf.inputs["Base Color"])
-
-              img_n = bpy.data.images.load(dds_paths["ball951_n_nrm"])
-              tex_n = nodes.new("ShaderNodeTexImage")
-              tex_n.image = img_n
-              nrm_map = nodes.new("ShaderNodeNormalMap")
-              mat.node_tree.links.new(tex_n.outputs["Color"], nrm_map.inputs["Color"])
-              mat.node_tree.links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
-
-              img_s = bpy.data.images.load(dds_paths["ball951_s_srm"])
-              tex_s = nodes.new("ShaderNodeTexImage")
-              tex_s.image = img_s
-              spec_socket = bsdf.inputs.get("Specular IOR Level") or bsdf.inputs.get("Specular")
-              if spec_socket:
-                  mat.node_tree.links.new(tex_s.outputs["Color"], spec_socket)
-
-          log(f"Assigned materials to {len(meshes)} mesh(es)")
-
-          scn = bpy.context.scene
-          scn.trophy_export_flag = True
-          scn.file_id = 951
-          scn.export_path = work_out
-
-          res_export = bpy.ops.mesh.fifa_export()
-          log(f"fifa_export result: {res_export}")
-
-          res_tex = bpy.ops.mesh.texture_export()
-          log(f"texture_export result: {res_tex}")
-
-          trophy_rx3 = os.path.join(work_out, "trophy-ball_951.rx3")
-          ball_rx3 = os.path.join(work_out, "ball_951.rx3")
-          if os.path.exists(trophy_rx3) and not os.path.exists(ball_rx3):
-              shutil.copy2(trophy_rx3, ball_rx3)
-
-          log(f"Generated files in work_output: {os.listdir(work_out)}")
-          '@ | Set-Content -Path "build_ball.py" -Encoding UTF8
-
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python "build_ball.py"
-          Get-ChildItem "work_output"
+      - name: Build phone (Android FIFA 14 engine) version (mobile_ball.py)
+        shell: pwsh
+        run: |
+          $ballId = "${{ github.event.inputs.ball_id }}"
+          if (-not $ballId) { $ballId = "951" }
+          # colour / normal sources: textures extracted from the glTF, else the downloaded ones
+          $color = Get-ChildItem "work_output\ball${ballId}_c_bsm_alp.png", "work_input\texture_1.png", "work_input\texture_1.dds" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $normal = Get-ChildItem "work_output\ball${ballId}_n_nrm.png", "work_input\texture_2.png", "work_input\texture_2.dds" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $color) { throw "no colour texture found for the phone build" }
+          $margs = @("--model-rx3", "work_output\ball_$ballId.rx3", "--color", $color.FullName,
+                     "--ball-id", "1", "--out-dir", "work_output\mobile")
+          if ($normal) { $margs += @("--normal", $normal.FullName) }
+          python fifa16_rx3\mobile_ball.py @margs
+          if ($LASTEXITCODE -ne 0) { throw "mobile conversion failed" }
+          Get-ChildItem work_output\mobile
 
       - name: Upload built RX3 artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fifa16-ball-951-rx3
-          path: work_output/
+          name: fifa16-ball-${{ github.event.inputs.ball_id }}-rx3
+          path: |
+            work_output/
+            blender_log.txt
