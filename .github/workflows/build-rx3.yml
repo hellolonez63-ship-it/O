@@ -30,7 +30,7 @@ jobs:
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
-          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Recurse | Select-Object FullName
+          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Filter "*.dll" -Recurse | Select-Object FullName
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -70,7 +70,7 @@ jobs:
           work_in = os.path.abspath("work_input")
           work_out = os.path.abspath("work_output") + os.sep
 
-          dll_paths = []
+          dll_map = {}
           dll_dirs = set()
           for search_root in [addon_appdata_dir, addon_repo_dir, repo_dir]:
               if os.path.isdir(search_root):
@@ -78,7 +78,8 @@ jobs:
                       for f in files:
                           if f.lower().endswith(".dll"):
                               full_dll = os.path.join(root, f)
-                              dll_paths.append(full_dll)
+                              stem = os.path.splitext(f)[0].lower()
+                              dll_map.setdefault(stem, full_dll)
                               dll_dirs.add(root)
                       if any(f.lower().endswith(".dll") for f in files) and hasattr(os, "add_dll_directory"):
                           try:
@@ -89,8 +90,6 @@ jobs:
           for d in sorted(dll_dirs):
               if d not in sys.path:
                   sys.path.insert(0, d)
-              log(f"Added DLL dir: {d}")
-
           if repo_dir not in sys.path:
               sys.path.insert(0, repo_dir)
 
@@ -118,25 +117,10 @@ jobs:
 
               header = struct.pack(
                   "<4s7I44s2I4s5I5I",
-                  DDS_MAGIC,
-                  124,
-                  flags,
-                  h,
-                  w,
-                  pitch,
-                  0,
-                  0,
-                  ZERO_44,
-                  32,
-                  DDPF_RGB | DDPF_ALPHAPIXELS,
-                  ZERO_4,
-                  32,
-                  0x00FF0000,
-                  0x0000FF00,
-                  0x000000FF,
-                  0xFF000000,
-                  DDSCAPS_TEXTURE,
-                  0, 0, 0, 0
+                  DDS_MAGIC, 124, flags, h, w, pitch, 0, 0,
+                  ZERO_44, 32, DDPF_RGB | DDPF_ALPHAPIXELS, ZERO_4, 32,
+                  0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
+                  DDSCAPS_TEXTURE, 0, 0, 0, 0
               )
               return header + bytes(bgra)
 
@@ -155,16 +139,26 @@ jobs:
               dds_paths[t] = dds_p
 
           bpy.ops.wm.read_factory_settings(use_empty=True)
-          log("Factory settings loaded")
 
           import clr
+          from System import AppDomain, ResolveEventHandler
           from System.Reflection import Assembly
-          for dll_file in sorted(set(dll_paths)):
+
+          def on_assembly_resolve(sender, args):
+              req_name = args.Name.split(",")[0].strip().lower()
+              target = dll_map.get(req_name)
+              if target and os.path.exists(target):
+                  log(f"Resolving assembly '{args.Name}' -> {target}")
+                  return Assembly.LoadFrom(target)
+              return None
+
+          AppDomain.CurrentDomain.AssemblyResolve += ResolveEventHandler(on_assembly_resolve)
+
+          for stem, dll_file in sorted(dll_map.items()):
               try:
-                  asm = Assembly.LoadFrom(dll_file)
-                  log(f"Loaded assembly: {asm.GetName().Name} from {dll_file}")
-              except Exception as ex:
-                  log(f"Skip LoadFrom {dll_file}: {ex}")
+                  Assembly.LoadFrom(dll_file)
+              except Exception:
+                  pass
 
           import fifa_tools
           fifa_tools.register()
