@@ -59,6 +59,9 @@ jobs:
           import os, sys, shutil, struct, clr, bpy
           from PIL import Image
 
+          def log(msg):
+              print(msg, flush=True)
+
           repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
           addon_dir = os.path.join(repo_dir, "fifa_tools")
           work_in = os.path.abspath("work_input")
@@ -121,7 +124,7 @@ jobs:
               w, h = im.size
               with open(dds_path, "wb") as f:
                   f.write(make_dds_argb8(im.tobytes(), w, h))
-              print("Encoded DDS:", dds_path)
+              log(f"Encoded DDS: {dds_path}")
 
           tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
           dds_paths = {}
@@ -130,11 +133,16 @@ jobs:
               png_to_dds(os.path.join(work_in, t + ".png"), dds_p)
               dds_paths[t] = dds_p
 
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          log("Factory settings loaded")
+
           import fifa_tools
           fifa_tools.register()
+          log("fifa_tools registered")
 
-          bpy.ops.wm.read_factory_settings(use_empty=True)
-          bpy.ops.import_scene.obj(filepath=os.path.join(work_in, "trionda_mexico.obj"))
+          obj_path = os.path.join(work_in, "trionda_mexico.obj")
+          bpy.ops.import_scene.obj(filepath=obj_path)
+          log("Imported OBJ")
 
           bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
           ball_empty = bpy.context.active_object
@@ -173,21 +181,25 @@ jobs:
               if spec_socket:
                   mat.node_tree.links.new(tex_s.outputs["Color"], spec_socket)
 
+          log(f"Assigned materials to {len(meshes)} mesh(es)")
+
           scn = bpy.context.scene
           scn.trophy_export_flag = True
           scn.file_id = 951
           scn.export_path = work_out
 
           res_export = bpy.ops.mesh.fifa_export()
+          log(f"fifa_export result: {res_export}")
+
           res_tex = bpy.ops.mesh.texture_export()
-          print("fifa_export result:", res_export, "texture_export result:", res_tex)
+          log(f"texture_export result: {res_tex}")
 
           trophy_rx3 = os.path.join(work_out, "trophy-ball_951.rx3")
           ball_rx3 = os.path.join(work_out, "ball_951.rx3")
           if os.path.exists(trophy_rx3) and not os.path.exists(ball_rx3):
               shutil.copy2(trophy_rx3, ball_rx3)
 
-          print("Generated files in work_output:", os.listdir(work_out))
+          log(f"Generated files in work_output: {os.listdir(work_out)}")
           '@ | Set-Content -Path "build_ball.py" -Encoding UTF8
 
           & $env:BLENDER_EXE --background --python-exit-code 1 --python "build_ball.py"
