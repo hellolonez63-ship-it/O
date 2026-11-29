@@ -141,10 +141,12 @@ def ensure_normals_color_layer(ob):
         me.vertex_colors.new(name="col_normal")
     me.update()
     color_data = me.vertex_colors[0].data
+    # MeshLoopColor.color is 3-float RGB in Blender 2.8x-3.6 but 4-float RGBA in 4.x
+    ncomp = len(color_data[0].color)
     for poly in me.polygons:
         for li in poly.loop_indices:
             n = me.vertices[me.loops[li].vertex_index].normal
-            color_data[li].color = (n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0)
+            color_data[li].color = (n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, 1.0)[:ncomp]
     me.update()
 
 

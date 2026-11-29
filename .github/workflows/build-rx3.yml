@@ -163,8 +163,13 @@ jobs:
               $bargs += @("--texture", "$name=$($t.FullName)")
             }
           }
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs
-          if ($LASTEXITCODE -ne 0) { throw "Blender conversion failed (exit $LASTEXITCODE)" }
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -Variable blenderLog
+          if ($LASTEXITCODE -ne 0) {
+            $digest = $blenderLog |
+              Select-String -Pattern "Error|Traceback|Exception|SystemExit|convert_ball:" |
+              Select-Object -Last 12
+            throw "Blender conversion failed (exit $LASTEXITCODE). Digest:`n$($digest -join "`n")"
+          }
           Get-ChildItem work_output
 
       - name: Upload built RX3 artifact
