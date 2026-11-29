@@ -169,13 +169,19 @@ jobs:
             }
           }
           "args: $($bargs -join ' ')" | Out-File blender_log.txt -Append
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Append -Variable blenderLog
+          $blenderLog = @()
+          try {
+            & $env:BLENDER_EXE --version 2>&1 | Tee-Object -FilePath blender_log.txt -Append -Variable vlog
+            "blender --version exit=$LASTEXITCODE" | Out-File blender_log.txt -Append
+            & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Append -Variable blenderLog
+          } catch {
+            "TERMINAL ERROR: $_" | Out-File blender_log.txt -Append
+            throw "Blender launch failed: $_"
+          }
           "=== export step end, exit=$LASTEXITCODE ===" | Out-File blender_log.txt -Append
           if ($LASTEXITCODE -ne 0) {
-            $digest = $blenderLog |
-              Select-String -Pattern "Error|Traceback|Exception|SystemExit|convert_ball:" |
-              Select-Object -Last 12
-            throw "Blender conversion failed (exit $LASTEXITCODE). Digest:`n$($digest -join "`n")"
+            $tail = ($blenderLog | Select-Object -Last 20) -join "`n"
+            throw "BLENDER FAILED exit=$LASTEXITCODE. Tail:`n$tail"
           }
           Get-ChildItem work_output
 
