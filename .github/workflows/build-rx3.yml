@@ -21,7 +21,7 @@ jobs:
           gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
           gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
 
-      - name: Clone FIFA-3D-Importer-Exporter and unpack libs
+      - name: Clone FIFA-3D-Importer-Exporter and inspect unpacked libs
         shell: pwsh
         run: |
           git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
@@ -30,7 +30,7 @@ jobs:
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
-          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Filter "*.dll" -Recurse | Select-Object FullName
+          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Recurse | ForEach-Object { $_.FullName }
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -63,35 +63,23 @@ jobs:
 
           repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
           addon_repo_dir = os.path.join(repo_dir, "fifa_tools")
-          addon_appdata_dir = os.path.join(
-              os.environ.get("APPDATA", ""),
-              "Blender Foundation", "Blender", "3.6", "scripts", "addons", "fifa_tools"
-          )
+          scripts_dir = os.path.join(addon_repo_dir, "scripts")
           work_in = os.path.abspath("work_input")
           work_out = os.path.abspath("work_output") + os.sep
 
-          dll_map = {}
-          dll_dirs = set()
-          for search_root in [addon_appdata_dir, addon_repo_dir, repo_dir]:
-              if os.path.isdir(search_root):
-                  for root, _, files in os.walk(search_root):
-                      for f in files:
-                          if f.lower().endswith(".dll"):
-                              full_dll = os.path.join(root, f)
-                              stem = os.path.splitext(f)[0].lower()
-                              dll_map.setdefault(stem, full_dll)
-                              dll_dirs.add(root)
-                      if any(f.lower().endswith(".dll") for f in files) and hasattr(os, "add_dll_directory"):
-                          try:
-                              os.add_dll_directory(root)
-                          except Exception:
-                              pass
+          for p in [os.getcwd(), repo_dir, addon_repo_dir, scripts_dir]:
+              if os.path.isdir(p) and p not in sys.path:
+                  sys.path.insert(0, p)
 
-          for d in sorted(dll_dirs):
-              if d not in sys.path:
-                  sys.path.insert(0, d)
-          if repo_dir not in sys.path:
-              sys.path.insert(0, repo_dir)
+          for root, _, files in os.walk(addon_repo_dir):
+              if any(f.lower().endswith(".dll") for f in files):
+                  if root not in sys.path:
+                      sys.path.insert(0, root)
+                  if hasattr(os, "add_dll_directory"):
+                      try:
+                          os.add_dll_directory(root)
+                      except Exception:
+                          pass
 
           ZERO_44 = bytes([0] * 44)
           ZERO_4 = bytes([0] * 4)
@@ -141,24 +129,12 @@ jobs:
           bpy.ops.wm.read_factory_settings(use_empty=True)
 
           import clr
-          from System import AppDomain, ResolveEventHandler
-          from System.Reflection import Assembly
-
-          def on_assembly_resolve(sender, args):
-              req_name = args.Name.split(",")[0].strip().lower()
-              target = dll_map.get(req_name)
-              if target and os.path.exists(target):
-                  log(f"Resolving assembly '{args.Name}' -> {target}")
-                  return Assembly.LoadFrom(target)
-              return None
-
-          AppDomain.CurrentDomain.AssemblyResolve += ResolveEventHandler(on_assembly_resolve)
-
-          for stem, dll_file in sorted(dll_map.items()):
-              try:
-                  Assembly.LoadFrom(dll_file)
-              except Exception:
-                  pass
+          for root, _, files in os.walk(addon_repo_dir):
+              for f in files:
+                  if f.lower().startswith("fifalibrary") and f.lower().endswith(".dll"):
+                      full_p = os.path.join(root, f)
+                      log(f"Found library DLL: {full_p}")
+                      clr.AddReference(full_p)
 
           import fifa_tools
           fifa_tools.register()
