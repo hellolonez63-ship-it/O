@@ -21,6 +21,7 @@ import argparse
 import os
 import platform
 import shutil
+import struct
 import sys
 import types
 
@@ -351,6 +352,49 @@ def export_textures_rx3(fifa_main, texture_entries, file_id, out_dir):
     print(f"convert_ball: wrote {out_dir}trophy-ball_{file_id}_textures.rx3")
 
 
+def verify_rx3(path, expect_textures=None):
+    """Structural self-check: walk the offset table and chunk headers."""
+    with open(path, "rb") as fh:
+        d = fh.read()
+    magic, _, total, count = struct.unpack("<4I", d[:16])
+    if magic != 1815304274:
+        raise SystemExit(f"verify_rx3: {path} bad magic {magic}")
+    p = 16
+    entries = []
+    for _ in range(count):
+        cid, off, size, zero = struct.unpack("<4I", d[p : p + 16])
+        p += 16
+        if zero != 0:
+            raise SystemExit(f"verify_rx3: {path} reserved dword not zero")
+        entries.append((cid, off, size))
+    expected = 16 + count * 16
+    for cid, off, size in entries:
+        if off != expected:
+            raise SystemExit(f"verify_rx3: {path} chunk {cid} at {off}, expected {expected}")
+        expected = off + size
+    if expected != total:
+        raise SystemExit(f"verify_rx3: {path} chunks end at {expected}, header says {total}")
+    if len(d) <= total:
+        raise SystemExit(f"verify_rx3: {path} missing trailing signature")
+    names_seen = []
+    for cid, off, size in entries:
+        if cid == 1285267122:
+            cnt = struct.unpack("<I", d[off + 4 : off + 8])[0]
+            p2 = off + 16
+            for _ in range(cnt):
+                _, nl = struct.unpack("<2I", d[p2 : p2 + 8])
+                p2 += 8
+                names_seen.append(d[p2 : p2 + nl - 1].decode("utf-8", "replace"))
+                p2 += nl
+    if expect_textures is not None:
+        tex_in_file = [n for n in names_seen if n.startswith("ball") and ("bsm" in n or "nrm" in n or "srm" in n or n.count("_") >= 1)]
+        if not tex_in_file:
+            # model files carry object + texture names; textures file carries texture names only
+            if count > 2 and not names_seen:
+                raise SystemExit(f"verify_rx3: {path} names chunk empty")
+    print(f"verify_rx3: {os.path.basename(path)} OK ({count} chunks, {len(d)} bytes, names={names_seen})")
+
+
 def main():
     if "--" in sys.argv:
         argv = sys.argv[sys.argv.index("--") + 1 :]
@@ -419,6 +463,10 @@ def main():
 
     export_model_rx3(fifa_main, meshes, args.ball_id, out_dir, [name for name, _ in texture_entries])
     export_textures_rx3(fifa_main, texture_entries, args.ball_id, out_dir)
+
+    # self-check both files so a bad export fails the run instead of shipping garbage
+    verify_rx3(os.path.join(out_dir, f"trophy-ball_{args.ball_id}.rx3"))
+    verify_rx3(os.path.join(out_dir, f"trophy-ball__{args.ball_id}_textures.rx3"))
 
     # canonical in-game file names
     # (the addon's write_textures_to_file() joins 'trophy-ball_' + '_<id>' and
