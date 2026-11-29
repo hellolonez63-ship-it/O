@@ -163,7 +163,7 @@ jobs:
               $bargs += @("--texture", "$name=$($t.FullName)")
             }
           }
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -Variable blenderLog
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Variable blenderLog
           if ($LASTEXITCODE -ne 0) {
             $digest = $blenderLog |
               Select-String -Pattern "Error|Traceback|Exception|SystemExit|convert_ball:" |
@@ -177,4 +177,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: fifa16-ball-${{ github.event.inputs.ball_id }}-rx3
-          path: work_output/
+          path: |
+            work_output/
+            blender_log.txt
