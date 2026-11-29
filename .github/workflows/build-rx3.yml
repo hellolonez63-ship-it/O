@@ -51,7 +51,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
           @'
-          import os, sys, shutil, clr, bpy
+          import os, sys, shutil, struct, clr, bpy
           from PIL import Image
 
           repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
@@ -65,25 +65,92 @@ jobs:
               if os.path.exists(p):
                   clr.AddReference(p)
 
-          from System.IO import FileStream, FileMode
+          from System import Array, Byte
           from BCnEncoder.Encoder import BcEncoder, CompressionQuality
           from BCnEncoder.Shared import CompressionFormat, OutputFileFormat
+
+          def make_dds_bc3(rgba_bytes, w, h, mipmaps_data):
+              # Standard 124-byte DDS header + 'DDS ' magic for DXT5 (BC3)
+              DDSD_CAPS = 0x1
+              DDSD_HEIGHT = 0x2
+              DDSD_WIDTH = 0x4
+              DDSD_PIXELFORMAT = 0x1000
+              DDSD_MIPMAPCOUNT = 0x20000
+              DDSD_LINEARSIZE = 0x80000
+
+              DDPF_FOURCC = 0x4
+              DDSCAPS_TEXTURE = 0x1000
+              DDSCAPS_MIPMAP = 0x400000
+              DDSCAPS_COMPLEX = 0x8
+
+              flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_LINEARSIZE
+              caps = DDSCAPS_TEXTURE
+              mipmap_count = len(mipmaps_data)
+              if mipmap_count > 1:
+                  flags |= DDSD_MIPMAPCOUNT
+                  caps |= DDSCAPS_MIPMAP | DDSCAPS_COMPLEX
+
+              pitch_or_linear = max(1, ((w + 3) // 4)) * max(1, ((h + 3) // 4)) * 16
+              pf_size = 32
+              fourcc = int.from_bytes(b"DXT5", "little")
+
+              header = struct.pack(
+                  "<4s7I44s2I4s5I5I",
+                  b"DDS ",
+                  124,
+                  flags,
+                  h,
+                  w,
+                  pitch_or_linear,
+                  0,
+                  mipmap_count,
+                  b"\x00" * 44,
+                  pf_size,
+                  DDPF_FOURCC,
+                  fourcc,
+                  0, 0, 0, 0, 0,
+                  caps,
+                  0, 0, 0, 0
+              )
+              body = b"".join(bytes(m) for m in mipmaps_data)
+              return header + body
 
           def png_to_dds(png_path, dds_path):
               im = Image.open(png_path).convert("RGBA")
               w, h = im.size
-              raw = im.tobytes()
               enc = BcEncoder()
               enc.OutputOptions.GenerateMipMaps = True
               enc.OutputOptions.Quality = CompressionQuality.Balanced
               enc.OutputOptions.Format = CompressionFormat.BC3
               enc.OutputOptions.FileFormat = OutputFileFormat.Dds
-              fs = FileStream(dds_path, FileMode.Create)
-              try:
-                  enc.EncodeRawBytes(raw, w, h, CompressionFormat.RGBA, fs)
-              finally:
-                  fs.Close()
-              print("Encoded DDS:", dds_path)
+
+              if hasattr(enc, "EncodeToDds"):
+                  dds_file = enc.EncodeToDds(im.tobytes(), w, h, CompressionFormat.RGBA)
+                  if hasattr(dds_file, "Write"):
+                      from System.IO import FileStream, FileMode
+                      fs = FileStream(dds_path, FileMode.Create)
+                      try:
+                          dds_file.Write(fs)
+                      finally:
+                          fs.Close()
+                      print("Encoded DDS via EncodeToDds:", dds_path)
+                      return
+
+              # Fallback using EncodeToRawBytes across mip levels
+              mipmaps = []
+              cur_im = im
+              while True:
+                  cw, ch = cur_im.size
+                  raw_arr = Array[Byte](list(cur_im.tobytes()))
+                  encoded_mip = enc.EncodeToRawBytes(raw_arr, cw, ch, CompressionFormat.RGBA)
+                  mipmaps.append(bytes(encoded_mip))
+                  if cw == 1 and ch == 1:
+                      break
+                  cur_im = cur_im.resize((max(1, cw // 2), max(1, ch // 2)), Image.Resampling.BILINEAR)
+
+              with open(dds_path, "wb") as f:
+                  f.write(make_dds_bc3(im.tobytes(), w, h, mipmaps))
+              print("Encoded DDS via EncodeToRawBytes:", dds_path)
 
           tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
           dds_paths = {}
@@ -131,7 +198,9 @@ jobs:
               img_s = bpy.data.images.load(dds_paths["ball951_s_srm"])
               tex_s = nodes.new("ShaderNodeTexImage")
               tex_s.image = img_s
-              mat.node_tree.links.new(tex_s.outputs["Color"], bsdf.inputs["Specular"])
+              spec_socket = bsdf.inputs.get("Specular IOR Level") or bsdf.inputs.get("Specular")
+              if spec_socket:
+                  mat.node_tree.links.new(tex_s.outputs["Color"], spec_socket)
 
           scn = bpy.context.scene
           scn.trophy_export_flag = True
