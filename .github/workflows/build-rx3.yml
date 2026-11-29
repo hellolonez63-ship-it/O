@@ -16,11 +16,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip gdown
           New-Item -ItemType Directory -Force -Path "work_input" | Out-Null
-          gdown --fuzzy "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk" -O "work_input\trionda_mexico.obj"
-          gdown --fuzzy "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk" -O "work_input\trionda_mexico.mtl"
-          gdown --fuzzy "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk" -O "work_input\ball951_c_bsm_alp.png"
-          gdown --fuzzy "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
-          gdown --fuzzy "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
+          gdown "https://drive.google.com/file/d/1sc2s8DRcFKa5qgoktPxz8Lfvxl0q7ua2/view?usp=drivesdk" -O "work_input\trionda_mexico.obj"
+          gdown "https://drive.google.com/file/d/1W38s1rbx8-q3XgTTIOTieqGN8Abb-A_H/view?usp=drivesdk" -O "work_input\trionda_mexico.mtl"
+          gdown "https://drive.google.com/file/d/1LsMQKZjEtprRtJUbxfeTuxZHggWTLd9U/view?usp=drivesdk" -O "work_input\ball951_c_bsm_alp.png"
+          gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
+          gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
           Get-ChildItem "work_input"
 
       - name: Clone FIFA-3D-Importer-Exporter and unpack libs
