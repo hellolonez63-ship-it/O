@@ -1,0 +1,6 @@
+google_drive/
+fifa16_rx3/__pycache__/
+__pycache__/
+*.pyc
+work_input/
+work_output/
