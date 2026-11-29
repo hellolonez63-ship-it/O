@@ -76,11 +76,11 @@ jobs:
               enc = BcEncoder()
               enc.OutputOptions.GenerateMipMaps = True
               enc.OutputOptions.Quality = CompressionQuality.Balanced
-              enc.OutputOptions.Format = CompressionFormat.Bc3
+              enc.OutputOptions.Format = CompressionFormat.BC3
               enc.OutputOptions.FileFormat = OutputFileFormat.Dds
               fs = FileStream(dds_path, FileMode.Create)
               try:
-                  enc.EncodeRawBytes(raw, w, h, CompressionFormat.Rgba, fs)
+                  enc.EncodeRawBytes(raw, w, h, CompressionFormat.RGBA, fs)
               finally:
                   fs.Close()
               print("Encoded DDS:", dds_path)
