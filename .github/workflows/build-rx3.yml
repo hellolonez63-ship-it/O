@@ -67,10 +67,9 @@ jobs:
 
           from System import Array, Byte
           from BCnEncoder.Encoder import BcEncoder, CompressionQuality
-          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat, RawFormat, ColorRgba32
+          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat, RawFormat, Rgba32
 
-          enc_test = BcEncoder()
-          print("BcEncoder methods:", [m for m in dir(enc_test) if "Encode" in m])
+          print("BcEncoder Encode methods:", [m for m in dir(BcEncoder) if "Encode" in m])
           print("RawFormat members:", [m for m in dir(RawFormat) if not m.startswith("_")])
 
           def make_dds_bc3(w, h, mipmaps_data):
@@ -119,18 +118,20 @@ jobs:
           def encode_mip_with_bc3(enc, cur_im):
               cw, ch = cur_im.size
               raw_bytes = cur_im.tobytes()
-              # Try EncodeToRawBytes with RawFormat.Rgba32 or ColorRgba32[,]
-              raw_fmt = getattr(RawFormat, "Rgba32", None) or getattr(RawFormat, "RGBA", None)
-              if raw_fmt is not None:
-                  raw_arr = Array[Byte](list(raw_bytes))
-                  return bytes(enc.EncodeToRawBytes(raw_arr, cw, ch, raw_fmt))
-              # Fallback: 2D ColorRgba32[ch, cw] array
-              grid = Array.CreateInstance(ColorRgba32, ch, cw)
+              raw_arr = Array[Byte](list(raw_bytes))
+              for fmt_name in ["Rgba32", "RGBA", "Bgra32"]:
+                  rf = getattr(RawFormat, fmt_name, None)
+                  if rf is not None:
+                      try:
+                          return bytes(enc.EncodeToRawBytes(raw_arr, cw, ch, rf))
+                      except Exception:
+                          pass
+              grid = Array.CreateInstance(Rgba32, ch, cw)
               for y in range(ch):
                   row_off = y * cw * 4
                   for x in range(cw):
                       px_off = row_off + x * 4
-                      grid[y, x] = ColorRgba32(raw_bytes[px_off], raw_bytes[px_off+1], raw_bytes[px_off+2], raw_bytes[px_off+3])
+                      grid[y, x] = Rgba32(raw_bytes[px_off], raw_bytes[px_off+1], raw_bytes[px_off+2], raw_bytes[px_off+3])
               return bytes(enc.EncodeToRawBytes(grid))
 
           def png_to_dds(png_path, dds_path):
