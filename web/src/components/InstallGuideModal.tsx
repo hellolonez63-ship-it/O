@@ -103,12 +103,21 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({ open, onCl
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
               <div className="rounded-lg bg-surface-2 border border-white/[0.06] p-2.5">
-                <span className="block text-[10px] uppercase text-slate-500 mb-1">3D Models</span>
-                <span className="text-slate-200">.rx3 (Mobile &amp; PC), .glb, .gltf, .obj (+ .mtl), .fbx, .stl, .ply, .dae, .3ds</span>
+                <span className="block text-[10px] uppercase text-slate-500 mb-1">
+                  3D Models (18 Formats + .ZIP)
+                </span>
+                <span className="text-slate-200">
+                  .zip archives, .rx3 (Mobile &amp; PC), .glb, .gltf (+ .bin), .obj (+ .mtl), .fbx,
+                  .usdz, .3mf, .amf, .kmz, .stl, .ply, .dae, .3ds, .wrl/.vrml, .vtk, .lwo, .md2, .off
+                </span>
               </div>
               <div className="rounded-lg bg-surface-2 border border-white/[0.06] p-2.5">
-                <span className="block text-[10px] uppercase text-slate-500 mb-1">Textures</span>
-                <span className="text-slate-200">.png, .jpg, .webp, .dds (DXT1/3/5/BC5/RGBA), .tga, .bmp, *_textures.rx3</span>
+                <span className="block text-[10px] uppercase text-slate-500 mb-1">
+                  Textures (up to 4096×4096)
+                </span>
+                <span className="text-slate-200">
+                  .png, .jpg, .webp, .dds (DXT1/3/5/BC5/RGBA), .tga, .tif/.tiff, .bmp, *_textures.rx3
+                </span>
               </div>
             </div>
             <p className="text-slate-400 mt-2">

@@ -1,3 +1,4 @@
+import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
 import { decodeDds, decodeTga } from './dds';
 import type { RgbaImage } from './types';
 
@@ -336,6 +337,18 @@ export async function decodeImageFile(file: File): Promise<RgbaImage> {
 
   if (lower.endsWith('.tga')) {
     return decodeTga(bytes, file.name);
+  }
+
+  if (lower.endsWith('.tif') || lower.endsWith('.tiff')) {
+    const loader = new TIFFLoader();
+    const res = loader.parse(buf as unknown as Iterable<number>);
+    return {
+      width: res.width,
+      height: res.height,
+      data: new Uint8ClampedArray(res.data),
+      name: file.name,
+      sourceFormat: 'TIFF',
+    };
   }
 
   return decodeBrowserImageBlob(new Blob([buf], { type: file.type || 'image/png' }), file.name);
