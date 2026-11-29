@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 work_input/
 work_output/
+output_sample/
