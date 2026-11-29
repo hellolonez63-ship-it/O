@@ -44,6 +44,11 @@ jobs:
           $pyExe = Get-ChildItem "$($blenderRoot.FullName)" -Filter "python.exe" -Recurse | Select-Object -First 1
           & $pyExe.FullName -m ensurepip --upgrade
           & $pyExe.FullName -m pip install --upgrade pip pythonnet pillow
+
+          $blenderAddonsDir = "$env:APPDATA\Blender Foundation\Blender\3.6\scripts\addons\fifa_tools"
+          New-Item -ItemType Directory -Force -Path $blenderAddonsDir | Out-Null
+          Copy-Item -Path "FIFA-3D-Importer-Exporter\fifa_tools\*" -Destination $blenderAddonsDir -Recurse -Force
+
           "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Convert PNGs to DDS and export RX3 via Blender
@@ -67,7 +72,7 @@ jobs:
 
           ZERO_44 = bytes([0] * 44)
           ZERO_4 = bytes([0] * 4)
-          DDS_MAGIC = bytes([0x44, 0x44, 0x53, 0x20])  # b"DDS "
+          DDS_MAGIC = bytes([0x44, 0x44, 0x53, 0x20])
 
           def make_dds_argb8(rgba_bytes, w, h):
               DDSD_CAPS = 0x1
@@ -114,9 +119,8 @@ jobs:
           def png_to_dds(png_path, dds_path):
               im = Image.open(png_path).convert("RGBA")
               w, h = im.size
-              raw_bytes = im.tobytes()
               with open(dds_path, "wb") as f:
-                  f.write(make_dds_argb8(raw_bytes, w, h))
+                  f.write(make_dds_argb8(im.tobytes(), w, h))
               print("Encoded DDS:", dds_path)
 
           tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
