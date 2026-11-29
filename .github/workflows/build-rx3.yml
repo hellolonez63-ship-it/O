@@ -141,6 +141,11 @@ jobs:
       - name: Export RX3 via Blender (convert_ball.py)
         shell: pwsh
         run: |
+          "=== export step start ===" | Out-File blender_log.txt
+          Write-Host "BLENDER_EXE = [$env:BLENDER_EXE]"
+          if (-not $env:BLENDER_EXE) { throw "BLENDER_EXE is empty - Blender install step did not export it" }
+          if (-not (Test-Path $env:BLENDER_EXE)) { throw "blender.exe not found at $env:BLENDER_EXE" }
+          Get-ChildItem work_input | ForEach-Object { Write-Host "input: $($_.Name) ($($_.Length) bytes)" }
           $ballId = "${{ github.event.inputs.ball_id }}"
           if (-not $ballId) { $ballId = "951" }
           New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
@@ -163,7 +168,9 @@ jobs:
               $bargs += @("--texture", "$name=$($t.FullName)")
             }
           }
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Variable blenderLog
+          "args: $($bargs -join ' ')" | Out-File blender_log.txt -Append
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python fifa16_rx3\convert_ball.py -- @bargs 2>&1 | Tee-Object -FilePath blender_log.txt -Append -Variable blenderLog
+          "=== export step end, exit=$LASTEXITCODE ===" | Out-File blender_log.txt -Append
           if ($LASTEXITCODE -ne 0) {
             $digest = $blenderLog |
               Select-String -Pattern "Error|Traceback|Exception|SystemExit|convert_ball:" |
