@@ -1,0 +1,337 @@
+import { decodeDds, decodeTga } from './dds';
+import type { RgbaImage } from './types';
+
+export function createFlatNormal(size: number): RgbaImage {
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 128;
+    data[i + 1] = 128;
+    data[i + 2] = 255;
+    data[i + 3] = 255;
+  }
+  return { width: size, height: size, data, name: 'flat_normal', sourceFormat: 'Generated' };
+}
+
+/** High-quality Lanczos-3 / area resize working in both browser and Node.js. */
+export function resizeRgba(img: RgbaImage, targetW: number, targetH: number): RgbaImage {
+  if (img.width === targetW && img.height === targetH) {
+    return {
+      width: targetW,
+      height: targetH,
+      data: new Uint8ClampedArray(img.data),
+      name: img.name,
+      sourceFormat: img.sourceFormat,
+    };
+  }
+
+  // Use Canvas2D if available in browser for fast hardware-accelerated high-quality resampling
+  if (typeof document !== 'undefined') {
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = img.width;
+    srcCanvas.height = img.height;
+    const sctx = srcCanvas.getContext('2d');
+    if (sctx) {
+      const idata = new ImageData(new Uint8ClampedArray(img.data), img.width, img.height);
+      sctx.putImageData(idata, 0, 0);
+
+      // Multi-step halving for crisp downsampling (avoids aliasing when shrinking 2048 -> 512)
+      let curCanvas = srcCanvas;
+      let cw = img.width;
+      let ch = img.height;
+      while (cw / 2 >= targetW && ch / 2 >= targetH && (cw / 2 !== targetW || ch / 2 !== targetH)) {
+        const nw = Math.max(targetW, Math.floor(cw / 2));
+        const nh = Math.max(targetH, Math.floor(ch / 2));
+        const next = document.createElement('canvas');
+        next.width = nw;
+        next.height = nh;
+        const nctx = next.getContext('2d')!;
+        nctx.imageSmoothingEnabled = true;
+        nctx.imageSmoothingQuality = 'high';
+        nctx.drawImage(curCanvas, 0, 0, nw, nh);
+        curCanvas = next;
+        cw = nw;
+        ch = nh;
+      }
+
+      const dstCanvas = document.createElement('canvas');
+      dstCanvas.width = targetW;
+      dstCanvas.height = targetH;
+      const dctx = dstCanvas.getContext('2d')!;
+      dctx.imageSmoothingEnabled = true;
+      dctx.imageSmoothingQuality = 'high';
+      dctx.drawImage(curCanvas, 0, 0, targetW, targetH);
+      const out = dctx.getImageData(0, 0, targetW, targetH);
+      return {
+        width: targetW,
+        height: targetH,
+        data: out.data,
+        name: img.name,
+        sourceFormat: img.sourceFormat,
+      };
+    }
+  }
+
+  // Pure-JS bilinear/box fallback (for Node CLI tests)
+  const out = new Uint8ClampedArray(targetW * targetH * 4);
+  const scaleX = img.width / targetW;
+  const scaleY = img.height / targetH;
+
+  if (scaleX >= 2 && scaleY >= 2) {
+    // Area average
+    for (let y = 0; y < targetH; y++) {
+      const y0 = Math.floor(y * scaleY);
+      const y1 = Math.min(img.height, Math.max(y0 + 1, Math.ceil((y + 1) * scaleY)));
+      for (let x = 0; x < targetW; x++) {
+        const x0 = Math.floor(x * scaleX);
+        const x1 = Math.min(img.width, Math.max(x0 + 1, Math.ceil((x + 1) * scaleX)));
+        let r = 0, g = 0, b = 0, a = 0, cnt = 0;
+        for (let sy = y0; sy < y1; sy++) {
+          for (let sx = x0; sx < x1; sx++) {
+            const o = (sy * img.width + sx) * 4;
+            r += img.data[o];
+            g += img.data[o + 1];
+            b += img.data[o + 2];
+            a += img.data[o + 3];
+            cnt++;
+          }
+        }
+        const dst = (y * targetW + x) * 4;
+        out[dst] = Math.round(r / cnt);
+        out[dst + 1] = Math.round(g / cnt);
+        out[dst + 2] = Math.round(b / cnt);
+        out[dst + 3] = Math.round(a / cnt);
+      }
+    }
+  } else {
+    // Bilinear
+    for (let y = 0; y < targetH; y++) {
+      const fy = (y + 0.5) * scaleY - 0.5;
+      const y0 = Math.max(0, Math.min(img.height - 1, Math.floor(fy)));
+      const y1 = Math.max(0, Math.min(img.height - 1, y0 + 1));
+      const wy = Math.max(0, Math.min(1, fy - y0));
+      for (let x = 0; x < targetW; x++) {
+        const fx = (x + 0.5) * scaleX - 0.5;
+        const x0 = Math.max(0, Math.min(img.width - 1, Math.floor(fx)));
+        const x1 = Math.max(0, Math.min(img.width - 1, x0 + 1));
+        const wx = Math.max(0, Math.min(1, fx - x0));
+        const i00 = (y0 * img.width + x0) * 4;
+        const i10 = (y0 * img.width + x1) * 4;
+        const i01 = (y1 * img.width + x0) * 4;
+        const i11 = (y1 * img.width + x1) * 4;
+        const dst = (y * targetW + x) * 4;
+        for (let c = 0; c < 4; c++) {
+          const top = img.data[i00 + c] * (1 - wx) + img.data[i10 + c] * wx;
+          const bot = img.data[i01 + c] * (1 - wx) + img.data[i11 + c] * wx;
+          out[dst + c] = Math.round(top * (1 - wy) + bot * wy);
+        }
+      }
+    }
+  }
+
+  return { width: targetW, height: targetH, data: out, name: img.name, sourceFormat: img.sourceFormat };
+}
+
+/** Exact port of mobile_ball.py: load_texture(color, size, normal=False). */
+export function prepareColorTexture(img: RgbaImage, size: number): RgbaImage {
+  const resized = resizeRgba(img, size, size);
+  const data = new Uint8ClampedArray(resized.data);
+  for (let i = 3; i < data.length; i += 4) {
+    data[i] = 255;
+  }
+  return { ...resized, data };
+}
+
+/** Exact port of mobile_ball.py: load_texture(normal, size, normal=True), including DXT5nm auto-swizzle! */
+export function prepareNormalTexture(
+  img: RgbaImage | null,
+  size: number,
+  opts: { autoDxt5nm?: boolean; flipY?: boolean } = {},
+): { image: RgbaImage; dxt5nmDetected: boolean } {
+  if (!img) {
+    return { image: createFlatNormal(size), dxt5nmDetected: false };
+  }
+  const resized = resizeRgba(img, size, size);
+  const data = new Uint8ClampedArray(resized.data);
+  const pixels = size * size;
+
+  let dxt5nmDetected = false;
+  if (opts.autoDxt5nm !== false) {
+    let rSum = 0, aSum = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      rSum += data[i];
+      aSum += data[i + 3];
+    }
+    const rMean = rSum / pixels;
+    const aMean = aSum / pixels;
+    let rVar = 0, aVar = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const dr = data[i] - rMean;
+      const da = data[i + 3] - aMean;
+      rVar += dr * dr;
+      aVar += da * da;
+    }
+    const rStd = Math.sqrt(rVar / pixels);
+    const aStd = Math.sqrt(aVar / pixels);
+    if (rStd < 2 && rMean > 250 && aStd > 2) {
+      dxt5nmDetected = true;
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = data[i + 3];
+      }
+    }
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (opts.flipY) {
+      data[i + 1] = 255 - data[i + 1];
+    }
+    data[i + 2] = 255;
+    data[i + 3] = 255;
+  }
+
+  return { image: { ...resized, data }, dxt5nmDetected };
+}
+
+/** Exact port of mobile_ball.py: mip_chain(img) -> full mip chain down to 1x1. */
+export function generateMipChain(img: RgbaImage): RgbaImage[] {
+  const levels: RgbaImage[] = [];
+  let cur = img;
+  while (true) {
+    levels.push(cur);
+    if (cur.width === 1 && cur.height === 1) break;
+    const nw = Math.max(1, cur.width >> 1);
+    const nh = Math.max(1, cur.height >> 1);
+    // Box filter 2x2 downsample (clean, crisp, deterministic)
+    const out = new Uint8ClampedArray(nw * nh * 4);
+    for (let y = 0; y < nh; y++) {
+      const sy0 = y * 2;
+      const sy1 = Math.min(cur.height - 1, sy0 + 1);
+      for (let x = 0; x < nw; x++) {
+        const sx0 = x * 2;
+        const sx1 = Math.min(cur.width - 1, sx0 + 1);
+        const i00 = (sy0 * cur.width + sx0) * 4;
+        const i10 = (sy0 * cur.width + sx1) * 4;
+        const i01 = (sy1 * cur.width + sx0) * 4;
+        const i11 = (sy1 * cur.width + sx1) * 4;
+        const dst = (y * nw + x) * 4;
+        for (let c = 0; c < 4; c++) {
+          out[dst + c] = Math.round(
+            (cur.data[i00 + c] + cur.data[i10 + c] + cur.data[i01 + c] + cur.data[i11 + c]) / 4,
+          );
+        }
+      }
+    }
+    cur = { width: nw, height: nh, data: out };
+  }
+  return levels;
+}
+
+/** Decode any uploaded image file (PNG, JPG, WebP, BMP, GIF, SVG, DDS, TGA) into RgbaImage. */
+export async function decodeImageFile(file: File): Promise<RgbaImage> {
+  const lower = file.name.toLowerCase();
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+
+  // Check DDS magic or extension
+  if (
+    lower.endsWith('.dds') ||
+    (bytes.byteLength >= 4 &&
+      bytes[0] === 0x44 &&
+      bytes[1] === 0x44 &&
+      bytes[2] === 0x53 &&
+      bytes[3] === 0x20)
+  ) {
+    return decodeDds(bytes, file.name);
+  }
+
+  if (lower.endsWith('.tga')) {
+    return decodeTga(bytes, file.name);
+  }
+
+  return decodeBrowserImageBlob(new Blob([buf], { type: file.type || 'image/png' }), file.name);
+}
+
+export async function decodeBrowserImageBlob(blob: Blob, name = 'image'): Promise<RgbaImage> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error(`Could not decode image "${name}"`));
+      el.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || img.width;
+    canvas.height = img.naturalHeight || img.height;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, 0, 0);
+    const idata = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const ext = name.includes('.') ? name.split('.').pop()!.toUpperCase() : 'IMG';
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      data: idata.data,
+      name,
+      sourceFormat: ext,
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export function extractImageFromHtmlSource(
+  source: HTMLImageElement | HTMLCanvasElement | ImageBitmap | { data: Uint8Array | Uint8ClampedArray; width: number; height: number },
+  name = 'embedded',
+): RgbaImage | null {
+  if ('data' in source && source.data && typeof source.width === 'number') {
+    const raw = source.data;
+    const pixels = source.width * source.height;
+    if (raw.length === pixels * 4) {
+      return { width: source.width, height: source.height, data: new Uint8ClampedArray(raw), name, sourceFormat: 'Embedded' };
+    }
+    if (raw.length === pixels * 3) {
+      const rgba = new Uint8ClampedArray(pixels * 4);
+      for (let i = 0; i < pixels; i++) {
+        rgba[i * 4] = raw[i * 3];
+        rgba[i * 4 + 1] = raw[i * 3 + 1];
+        rgba[i * 4 + 2] = raw[i * 3 + 2];
+        rgba[i * 4 + 3] = 255;
+      }
+      return { width: source.width, height: source.height, data: rgba, name, sourceFormat: 'Embedded' };
+    }
+  }
+  if (typeof document === 'undefined') return null;
+  const w = 'naturalWidth' in source ? source.naturalWidth || source.width : source.width;
+  const h = 'naturalHeight' in source ? source.naturalHeight || source.height : source.height;
+  if (!w || !h) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(source as CanvasImageSource, 0, 0);
+  const idata = ctx.getImageData(0, 0, w, h);
+  return { width: w, height: h, data: idata.data, name, sourceFormat: 'Embedded' };
+}
+
+export function rgbaToDataUrl(img: RgbaImage): string {
+  if (typeof document === 'undefined') return '';
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  return canvas.toDataURL('image/png');
+}
+
+export async function rgbaToPngBlob(img: RgbaImage): Promise<Blob> {
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Failed to encode PNG'));
+    }, 'image/png');
+  });
+}

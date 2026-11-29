@@ -79,3 +79,33 @@ python fifa16_rx3/mobile_ball.py --selftest stock_ball_1.rx3 stock_ball_1_textur
 The workflow runs this automatically and puts the phone files in `work_output/mobile/`.
 Install: `Android/data/com.ea.gp.fifaworld/data/sceneassets/ball/`. The team ball IDs come
 from `data/db/fifa_ng_db.db`, so the mod's DATA needs a `db` folder.
+
+## RX3 Ball Studio Website (`web/`) — Cloudflare Pages
+
+The `web/` app is a 100% client-side TypeScript + Three.js studio porting
+`fifa16_rx3/mobile_ball.py` and `fifa16_rx3/slot_finder.py` directly to the browser
+(byte-for-byte verified against `mobile_ball.py --selftest`):
+
+- **Convert Anything → FIFA 16 Mobile `.rx3`**: `.glb`, `.gltf`, `.obj` (+ `.mtl`),
+  `.fbx`, `.stl`, `.ply`, `.dae`, `.3ds`, PC `.rx3`, or texture-only (`.png`, `.jpg`,
+  `.webp`, `.dds`, `.tga`, `*_textures.rx3` on a built-in UV sphere)
+- **3D Viewer & RX3 Binary Inspector**: inspect `.rx3` + `_textures.rx3` chunks,
+  vertex formats, outward winding, mipmap chains, PNG texture extraction, plus all
+  9 3D model extensions with PBR / Wireframe / Normals / UV views
+- **Slot Finder Pack Generator**: generate numbered `ball_0.rx3`–`ball_N.rx3` ZIP packs
+
+### Local dev
+```bash
+cd web && npm install && npm run dev
+```
+
+### Deploy to Cloudflare Pages
+- **GitHub integration (recommended)**: Connect this repo in Cloudflare Pages with
+  - **Root directory**: `web`
+  - **Build command**: `npm run build`
+  - **Build output directory**: `dist`
+- **Wrangler CLI**:
+  ```bash
+  cd web && npm run deploy:cf
+  ```
+

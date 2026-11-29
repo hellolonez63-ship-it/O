@@ -6,3 +6,9 @@ work_input/
 work_output/
 output_sample/
 FIFA16_*.zip
+.venv/
+web/node_modules/
+web/dist/
+.wrangler/
+*.tsbuildinfo
+
