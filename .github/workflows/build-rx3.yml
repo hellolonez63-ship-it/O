@@ -65,12 +65,11 @@ jobs:
               if os.path.exists(p):
                   clr.AddReference(p)
 
-          from System import Array, Byte
-          from BCnEncoder.Encoder import BcEncoder, CompressionQuality
-          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat, RawFormat
+          ZERO_44 = bytes([0] * 44)
+          ZERO_4 = bytes([0] * 4)
+          DDS_MAGIC = bytes([0x44, 0x44, 0x53, 0x20])  # b"DDS "
 
           def make_dds_argb8(rgba_bytes, w, h):
-              # Uncompressed 32-bit ARGB8888 DDS (widely supported by importers)
               DDSD_CAPS = 0x1
               DDSD_HEIGHT = 0x2
               DDSD_WIDTH = 0x4
@@ -82,7 +81,6 @@ jobs:
 
               flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_PITCH
               pitch = w * 4
-              # Convert RGBA -> BGRA for standard DDS 32-bit pixel format
               bgra = bytearray(len(rgba_bytes))
               bgra[0::4] = rgba_bytes[2::4]
               bgra[1::4] = rgba_bytes[1::4]
@@ -91,7 +89,7 @@ jobs:
 
               header = struct.pack(
                   "<4s7I44s2I4s5I5I",
-                  b"DDS ",
+                  DDS_MAGIC,
                   124,
                   flags,
                   h,
@@ -99,10 +97,10 @@ jobs:
                   pitch,
                   0,
                   0,
-                  b"\x00" * 44,
+                  ZERO_44,
                   32,
                   DDPF_RGB | DDPF_ALPHAPIXELS,
-                  0,
+                  ZERO_4,
                   32,
                   0x00FF0000,
                   0x0000FF00,
@@ -117,45 +115,9 @@ jobs:
               im = Image.open(png_path).convert("RGBA")
               w, h = im.size
               raw_bytes = im.tobytes()
-              raw_arr = Array[Byte](list(raw_bytes))
-
-              enc = BcEncoder()
-              enc.OutputOptions.GenerateMipMaps = False
-              enc.OutputOptions.Quality = CompressionQuality.Balanced
-              enc.OutputOptions.Format = CompressionFormat.BC3
-              enc.OutputOptions.FileFormat = OutputFileFormat.Dds
-
-              # Try EncodeToRawBytes with out width/height parameters
-              try:
-                  res = enc.EncodeToRawBytes(raw_arr, w, h, RawFormat.Rgba, 0, 0)
-                  if isinstance(res, tuple) and len(res) >= 1 and res[0] is not None:
-                      DDSD_CAPS = 0x1
-                      DDSD_HEIGHT = 0x2
-                      DDSD_WIDTH = 0x4
-                      DDSD_PIXELFORMAT = 0x1000
-                      DDSD_LINEARSIZE = 0x80000
-                      DDPF_FOURCC = 0x4
-                      DDSCAPS_TEXTURE = 0x1000
-                      pitch_or_linear = max(1, ((w + 3) // 4)) * max(1, ((h + 3) // 4)) * 16
-                      fourcc = int.from_bytes(b"DXT5", "little")
-                      header = struct.pack(
-                          "<4s7I44s2I4s5I5I",
-                          b"DDS ", 124,
-                          DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_LINEARSIZE,
-                          h, w, pitch_or_linear, 0, 0, b"\x00" * 44,
-                          32, DDPF_FOURCC, fourcc, 0, 0, 0, 0, 0,
-                          DDSCAPS_TEXTURE, 0, 0, 0, 0
-                      )
-                      with open(dds_path, "wb") as f:
-                          f.write(header + bytes(res[0]))
-                      print("Encoded BC3 DDS:", dds_path)
-                      return
-              except Exception:
-                  pass
-
               with open(dds_path, "wb") as f:
                   f.write(make_dds_argb8(raw_bytes, w, h))
-              print("Encoded ARGB8 DDS fallback:", dds_path)
+              print("Encoded DDS:", dds_path)
 
           tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
           dds_paths = {}
