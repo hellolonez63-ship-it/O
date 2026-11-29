@@ -196,6 +196,22 @@ jobs:
           }
           Get-ChildItem work_output
 
+      - name: Build phone (Android FIFA 14 engine) version (mobile_ball.py)
+        shell: pwsh
+        run: |
+          $ballId = "${{ github.event.inputs.ball_id }}"
+          if (-not $ballId) { $ballId = "951" }
+          # colour / normal sources: textures extracted from the glTF, else the downloaded ones
+          $color = Get-ChildItem "work_output\ball${ballId}_c_bsm_alp.png", "work_input\texture_1.png", "work_input\texture_1.dds" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $normal = Get-ChildItem "work_output\ball${ballId}_n_nrm.png", "work_input\texture_2.png", "work_input\texture_2.dds" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $color) { throw "no colour texture found for the phone build" }
+          $margs = @("--model-rx3", "work_output\ball_$ballId.rx3", "--color", $color.FullName,
+                     "--ball-id", "1", "--out-dir", "work_output\mobile")
+          if ($normal) { $margs += @("--normal", $normal.FullName) }
+          python fifa16_rx3\mobile_ball.py @margs
+          if ($LASTEXITCODE -ne 0) { throw "mobile conversion failed" }
+          Get-ChildItem work_output\mobile
+
       - name: Upload built RX3 artifact
         if: always()
         uses: actions/upload-artifact@v4

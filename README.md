@@ -61,3 +61,21 @@ For `.glb` inputs add `--textures-from-gltf` instead of `--texture` flags.
 - Names follow the FIFA convention: `ball<id>_c_bsm_alp` (diffuse+alpha),
   `ball<id>_n_nrm` (normal), `ball<id>_s_srm` (specular) — the game binds them by name.
 - PNG inputs are converted automatically in the workflow (diffuse → DXT5, masks → DXT1).
+
+## Phone version (FIFA 16 mobile / Android FIFA 14 engine)
+
+The Android engine can't read DXT textures (the ball shows up plain white and shiny).
+`fifa16_rx3/mobile_ball.py` rewrites a ball into the stock mobile layout, which was
+reverse-engineered from a working DATA 2023 ball:
+
+* model: `4f16` positions, `3s10n` normal + tangent, `2f16` UV, material `ball_.FxRenderableSimple`
+* textures: 2 × 512² uncompressed RGBA8 (`ball_cm`, `ball_nm.Raster`), full mip chain
+
+```
+python fifa16_rx3/mobile_ball.py --model-rx3 ball_951.rx3 --color c.dds --normal n.dds --ball-id 1 --out-dir out/
+python fifa16_rx3/mobile_ball.py --selftest stock_ball_1.rx3 stock_ball_1_textures.rx3   # byte-exact round trip
+```
+
+The workflow runs this automatically and puts the phone files in `work_output/mobile/`.
+Install: `Android/data/com.ea.gp.fifaworld/data/sceneassets/ball/`. The team ball IDs come
+from `data/db/fifa_ng_db.db`, so the mod's DATA needs a `db` folder.
