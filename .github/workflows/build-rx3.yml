@@ -30,6 +30,7 @@ jobs:
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
+          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Filter "*.dll" -Recurse
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -49,22 +50,187 @@ jobs:
 
           "BLENDER_EXE=$($blenderRoot.FullName)\blender.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Diagnose fifa_tools registration in Blender
+      - name: Convert PNGs to DDS and export RX3 via Blender
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
           @'
-          import os, sys, faulthandler, bpy
+          import os, sys, shutil, struct, bpy
+          from PIL import Image
 
-          faulthandler.enable()
+          def log(msg):
+              print(msg, flush=True)
+
           repo_dir = os.path.abspath("FIFA-3D-Importer-Exporter")
-          sys.path.insert(0, repo_dir)
+          addon_repo_dir = os.path.join(repo_dir, "fifa_tools")
+          addon_appdata_dir = os.path.join(
+              os.environ.get("APPDATA", ""),
+              "Blender Foundation", "Blender", "3.6", "scripts", "addons", "fifa_tools"
+          )
+          work_in = os.path.abspath("work_input")
+          work_out = os.path.abspath("work_output") + os.sep
+
+          dll_dirs = set()
+          for search_root in [addon_appdata_dir, addon_repo_dir, repo_dir]:
+              if os.path.isdir(search_root):
+                  for root, _, files in os.walk(search_root):
+                      if any(f.lower().endswith(".dll") for f in files):
+                          dll_dirs.add(root)
+                          if hasattr(os, "add_dll_directory"):
+                              try:
+                                  os.add_dll_directory(root)
+                              except Exception:
+                                  pass
+
+          for d in sorted(dll_dirs):
+              if d not in sys.path:
+                  sys.path.insert(0, d)
+              log(f"Added DLL dir: {d}")
+
+          if repo_dir not in sys.path:
+              sys.path.insert(0, repo_dir)
+
+          ZERO_44 = bytes([0] * 44)
+          ZERO_4 = bytes([0] * 4)
+          DDS_MAGIC = bytes([0x44, 0x44, 0x53, 0x20])
+
+          def make_dds_argb8(rgba_bytes, w, h):
+              DDSD_CAPS = 0x1
+              DDSD_HEIGHT = 0x2
+              DDSD_WIDTH = 0x4
+              DDSD_PIXELFORMAT = 0x1000
+              DDSD_PITCH = 0x8
+              DDPF_RGB = 0x40
+              DDPF_ALPHAPIXELS = 0x1
+              DDSCAPS_TEXTURE = 0x1000
+
+              flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_PITCH
+              pitch = w * 4
+              bgra = bytearray(len(rgba_bytes))
+              bgra[0::4] = rgba_bytes[2::4]
+              bgra[1::4] = rgba_bytes[1::4]
+              bgra[2::4] = rgba_bytes[0::4]
+              bgra[3::4] = rgba_bytes[3::4]
+
+              header = struct.pack(
+                  "<4s7I44s2I4s5I5I",
+                  DDS_MAGIC,
+                  124,
+                  flags,
+                  h,
+                  w,
+                  pitch,
+                  0,
+                  0,
+                  ZERO_44,
+                  32,
+                  DDPF_RGB | DDPF_ALPHAPIXELS,
+                  ZERO_4,
+                  32,
+                  0x00FF0000,
+                  0x0000FF00,
+                  0x000000FF,
+                  0xFF000000,
+                  DDSCAPS_TEXTURE,
+                  0, 0, 0, 0
+              )
+              return header + bytes(bgra)
+
+          def png_to_dds(png_path, dds_path):
+              im = Image.open(png_path).convert("RGBA")
+              w, h = im.size
+              with open(dds_path, "wb") as f:
+                  f.write(make_dds_argb8(im.tobytes(), w, h))
+              log(f"Encoded DDS: {dds_path}")
+
+          tex_names = ["ball951_c_bsm_alp", "ball951_n_nrm", "ball951_s_srm"]
+          dds_paths = {}
+          for t in tex_names:
+              dds_p = os.path.join(work_in, t + ".dds")
+              png_to_dds(os.path.join(work_in, t + ".png"), dds_p)
+              dds_paths[t] = dds_p
 
           bpy.ops.wm.read_factory_settings(use_empty=True)
-          print("Before import fifa_tools", flush=True)
-          import fifa_tools
-          print("After import fifa_tools, before register", flush=True)
-          fifa_tools.register()
-          print("After register", flush=True)
-          '@ | Set-Content -Path "diag_reg.py" -Encoding UTF8
+          log("Factory settings loaded")
 
-          & $env:BLENDER_EXE --background --python-exit-code 1 --python "diag_reg.py"
+          orig_cwd = os.getcwd()
+          first_dll_dir = sorted(dll_dirs)[0] if dll_dirs else repo_dir
+          try:
+              os.chdir(first_dll_dir)
+              import fifa_tools
+              fifa_tools.register()
+          finally:
+              os.chdir(orig_cwd)
+          log("fifa_tools registered")
+
+          obj_path = os.path.join(work_in, "trionda_mexico.obj")
+          bpy.ops.import_scene.obj(filepath=obj_path)
+          log("Imported OBJ")
+
+          bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
+          ball_empty = bpy.context.active_object
+          ball_empty.name = "BALL"
+
+          meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+          for m in meshes:
+              m.parent = ball_empty
+              if not m.data.materials:
+                  mat = bpy.data.materials.new(name="ball_951_mat")
+                  m.data.materials.append(mat)
+              mat = m.data.materials[0]
+              mat.use_nodes = True
+              nodes = mat.node_tree.nodes
+              nodes.clear()
+              bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+              out_node = nodes.new("ShaderNodeOutputMaterial")
+              mat.node_tree.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+              img_c = bpy.data.images.load(dds_paths["ball951_c_bsm_alp"])
+              tex_c = nodes.new("ShaderNodeTexImage")
+              tex_c.image = img_c
+              mat.node_tree.links.new(tex_c.outputs["Color"], bsdf.inputs["Base Color"])
+
+              img_n = bpy.data.images.load(dds_paths["ball951_n_nrm"])
+              tex_n = nodes.new("ShaderNodeTexImage")
+              tex_n.image = img_n
+              nrm_map = nodes.new("ShaderNodeNormalMap")
+              mat.node_tree.links.new(tex_n.outputs["Color"], nrm_map.inputs["Color"])
+              mat.node_tree.links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+              img_s = bpy.data.images.load(dds_paths["ball951_s_srm"])
+              tex_s = nodes.new("ShaderNodeTexImage")
+              tex_s.image = img_s
+              spec_socket = bsdf.inputs.get("Specular IOR Level") or bsdf.inputs.get("Specular")
+              if spec_socket:
+                  mat.node_tree.links.new(tex_s.outputs["Color"], spec_socket)
+
+          log(f"Assigned materials to {len(meshes)} mesh(es)")
+
+          scn = bpy.context.scene
+          scn.trophy_export_flag = True
+          scn.file_id = 951
+          scn.export_path = work_out
+
+          res_export = bpy.ops.mesh.fifa_export()
+          log(f"fifa_export result: {res_export}")
+
+          res_tex = bpy.ops.mesh.texture_export()
+          log(f"texture_export result: {res_tex}")
+
+          trophy_rx3 = os.path.join(work_out, "trophy-ball_951.rx3")
+          ball_rx3 = os.path.join(work_out, "ball_951.rx3")
+          if os.path.exists(trophy_rx3) and not os.path.exists(ball_rx3):
+              shutil.copy2(trophy_rx3, ball_rx3)
+
+          log(f"Generated files in work_output: {os.listdir(work_out)}")
+          '@ | Set-Content -Path "build_ball.py" -Encoding UTF8
+
+          & $env:BLENDER_EXE --background --python-exit-code 1 --python "build_ball.py"
+          Get-ChildItem "work_output"
+
+      - name: Upload built RX3 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fifa16-ball-951-rx3
+          path: work_output/
