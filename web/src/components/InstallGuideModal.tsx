@@ -112,8 +112,13 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({ open, onCl
               </div>
             </div>
             <p className="text-slate-400 mt-2">
-              Everything runs locally inside your browser — zero server uploads, zero file-size limits,
-              and ready for instant Cloudflare Pages edge hosting.
+              Everything runs 100% offline inside your browser — zero server uploads, zero file-size
+              limits. In the <strong className="text-white">3D Viewer</strong> you can also export any{' '}
+              <code className="font-mono text-slate-200">.rx3</code> back to{' '}
+              <code className="font-mono text-slate-200">.glb</code> or{' '}
+              <code className="font-mono text-slate-200">.obj + PNG</code> for Blender or Prisma3D on
+              Android, and you can tap <strong className="text-white">Install App</strong> (or Chrome
+              menu → <em>Add to Home screen</em>) to use RX3 Studio offline like a native app!
             </p>
           </div>
         </div>

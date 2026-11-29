@@ -55,9 +55,9 @@ export const SlotFinderView: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col lg:flex-row h-full w-full overflow-hidden">
+    <div className="flex flex-col lg:flex-row lg:h-full w-full lg:overflow-hidden">
       {/* 3D Live Preview of Numbered Slot Ball */}
-      <div className="relative flex-1 min-h-[360px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
+      <div className="relative h-[42vh] min-h-[300px] max-h-[460px] lg:h-full lg:max-h-none lg:flex-1 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
         <Viewport3D
           mesh={viewportMesh}
           colorTexture={previewTex}

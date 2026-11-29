@@ -486,7 +486,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       onDrop={handleDrop}
     >
       {/* Three.js Canvas Mount */}
-      <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+      <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing touch-none" />
 
       {/* Empty State */}
       {!mesh && (

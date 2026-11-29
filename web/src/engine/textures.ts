@@ -12,6 +12,97 @@ export function createFlatNormal(size: number): RgbaImage {
   return { width: size, height: size, data, name: 'flat_normal', sourceFormat: 'Generated' };
 }
 
+export interface AutoNormalOptions {
+  strength?: number;     // 0.5 .. 8.0, default 2.6
+  smoothPasses?: number; // 0 .. 3, default 1
+  invert?: boolean;      // invert height (bumps vs grooves)
+}
+
+/** Generate a seamless tangent-space normal map from a color texture using Sobel gradients. */
+export function generateNormalFromColor(
+  img: RgbaImage,
+  opts: AutoNormalOptions = {},
+): RgbaImage {
+  const w = img.width;
+  const h = img.height;
+  const strength = opts.strength ?? 2.6;
+  const smoothPasses = Math.max(0, Math.min(4, Math.round(opts.smoothPasses ?? 1)));
+  const sign = opts.invert ? -1 : 1;
+
+  // Luminance heightmap
+  let height = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    height[i] =
+      (0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2]) / 255.0;
+  }
+
+  // Optional separable 3-tap box smoothing (wraps horizontally to avoid UV seam artifacts)
+  if (smoothPasses > 0) {
+    let tmp = new Float32Array(w * h);
+    for (let pass = 0; pass < smoothPasses; pass++) {
+      // Horizontal (wrap)
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          const xm = (x - 1 + w) % w;
+          const xp = (x + 1) % w;
+          tmp[row + x] = (height[row + xm] + height[row + x] * 2 + height[row + xp]) * 0.25;
+        }
+      }
+      // Vertical (clamp)
+      for (let y = 0; y < h; y++) {
+        const ym = Math.max(0, y - 1) * w;
+        const yc = y * w;
+        const yp = Math.min(h - 1, y + 1) * w;
+        for (let x = 0; x < w; x++) {
+          height[yc + x] = (tmp[ym + x] + tmp[yc + x] * 2 + tmp[yp + x]) * 0.25;
+        }
+      }
+    }
+  }
+
+  // 3x3 Sobel filter -> tangent-space normal (B=255, A=255 for FIFA Mobile)
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const ym = Math.max(0, y - 1) * w;
+    const yc = y * w;
+    const yp = Math.min(h - 1, y + 1) * w;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1 + w) % w;
+      const xp = (x + 1) % w;
+
+      const tl = height[ym + xm], t = height[ym + x], tr = height[ym + xp];
+      const l = height[yc + xm], r = height[yc + xp];
+      const bl = height[yp + xm], b = height[yp + x], br = height[yp + xp];
+
+      const gx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+      const gy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+
+      let nx = -gx * strength * sign;
+      let ny = -gy * strength * sign;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz);
+      nx /= len;
+      ny /= len;
+
+      const dst = (yc + x) * 4;
+      out[dst] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      out[dst + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      out[dst + 2] = 255;
+      out[dst + 3] = 255;
+    }
+  }
+
+  return {
+    width: w,
+    height: h,
+    data: out,
+    name: `${(img.name || 'color').replace(/\.[^.]+$/, '')}_auto_normal.png`,
+    sourceFormat: 'Auto Sobel',
+  };
+}
+
 /** High-quality Lanczos-3 / area resize working in both browser and Node.js. */
 export function resizeRgba(img: RgbaImage, targetW: number, targetH: number): RgbaImage {
   if (img.width === targetW && img.height === targetH) {

@@ -29,7 +29,7 @@ import {
   loadRx3TextureArchive,
 } from '../engine/importers';
 import { STOCK_RADIUS } from '../engine/rx3';
-import { rgbaToDataUrl } from '../engine/textures';
+import { generateNormalFromColor, rgbaToDataUrl } from '../engine/textures';
 import type {
   ConversionOptions,
   ConversionResult,
@@ -76,6 +76,10 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
   const [mesh, setMesh] = useState<MeshData | null>(null);
   const [colorImg, setColorImg] = useState<RgbaImage | null>(null);
   const [normalImg, setNormalImg] = useState<RgbaImage | null>(null);
+  const [autoNormalEnabled, setAutoNormalEnabled] = useState(false);
+  const [autoNormalStrength, setAutoNormalStrength] = useState(2.6);
+  const [autoNormalSmooth, setAutoNormalSmooth] = useState(1);
+  const [autoNormalInvert, setAutoNormalInvert] = useState(false);
   const [options, setOptions] = useState<ConversionOptions>(DEFAULT_OPTIONS);
   const [previewMode, setPreviewMode] = useState<'compiled' | 'source'>('compiled');
   const [busy, setBusy] = useState(false);
@@ -106,11 +110,23 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
     setNotice(`Loaded "${seedPayload.mesh.sourceName}" from 3D Viewer`);
   }, [seedPayload]);
 
+  // Effective normal map: either auto-generated from color (Sobel) or uploaded/extracted
+  const effectiveNormalImg = useMemo<RgbaImage | null>(() => {
+    if (autoNormalEnabled && colorImg) {
+      return generateNormalFromColor(colorImg, {
+        strength: autoNormalStrength,
+        smoothPasses: autoNormalSmooth,
+        invert: autoNormalInvert,
+      });
+    }
+    return normalImg;
+  }, [autoNormalEnabled, colorImg, autoNormalStrength, autoNormalSmooth, autoNormalInvert, normalImg]);
+
   // Compile Mobile RX3 live whenever inputs/options change
   const compiled = useMemo<{ result: ConversionResult | null; compileError: string | null }>(() => {
     if (!mesh || !colorImg) return { result: null, compileError: null };
     try {
-      const res = convertToMobileRx3(mesh, colorImg, normalImg, options);
+      const res = convertToMobileRx3(mesh, colorImg, effectiveNormalImg, options);
       return { result: res, compileError: null };
     } catch (err) {
       return {
@@ -118,10 +134,13 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
         compileError: err instanceof Error ? err.message : String(err),
       };
     }
-  }, [mesh, colorImg, normalImg, options]);
+  }, [mesh, colorImg, effectiveNormalImg, options]);
 
   const colorThumb = useMemo(() => (colorImg ? rgbaToDataUrl(colorImg) : ''), [colorImg]);
-  const normalThumb = useMemo(() => (normalImg ? rgbaToDataUrl(normalImg) : ''), [normalImg]);
+  const normalThumb = useMemo(
+    () => (effectiveNormalImg ? rgbaToDataUrl(effectiveNormalImg) : ''),
+    [effectiveNormalImg],
+  );
 
   const viewportMesh = useMemo<ViewportMeshInput | null>(() => {
     if (previewMode === 'compiled' && compiled.result) {
@@ -159,8 +178,8 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
     if (previewMode === 'compiled' && compiled.result) {
       return compiled.result.parsedTextures.textures[1]?.mips[0] ?? null;
     }
-    return normalImg;
-  }, [previewMode, compiled.result, normalImg]);
+    return effectiveNormalImg;
+  }, [previewMode, compiled.result, effectiveNormalImg]);
 
   const handleUniversalFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -278,9 +297,9 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
   const activeError = error || compiled.compileError;
 
   return (
-    <div className="flex flex-col lg:flex-row h-full w-full overflow-hidden">
+    <div className="flex flex-col lg:flex-row lg:h-full w-full lg:overflow-hidden">
       {/* Left / Main 3D Stage */}
-      <div className="relative flex-1 min-h-[360px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
+      <div className="relative h-[44vh] min-h-[300px] max-h-[480px] lg:h-full lg:max-h-none lg:flex-1 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
         <Viewport3D
           mesh={viewportMesh}
           colorTexture={viewportColor}
@@ -329,7 +348,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
       </div>
 
       {/* Right Docked Studio Control Panel */}
-      <aside className="w-full lg:w-[410px] xl:w-[440px] bg-surface-1 flex flex-col overflow-y-auto">
+      <aside className="w-full lg:w-[410px] xl:w-[440px] bg-surface-1 flex flex-col lg:overflow-y-auto">
         <div className="p-4 space-y-4">
           {/* Universal Drop Zone */}
           <div>
@@ -554,12 +573,17 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
                       <span className="text-[10px] font-mono text-indigo-300/60">(128,128,255)</span>
                     </div>
                   )}
-                  {normalImg && (
+                  {effectiveNormalImg && (
                     <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-slate-200">
-                      {normalImg.width}×{normalImg.height}
+                      {effectiveNormalImg.width}×{effectiveNormalImg.height}
                     </span>
                   )}
-                  {compiled.result?.stats.dxt5nmDetected && (
+                  {autoNormalEnabled && colorImg && (
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-indigo-500/90 text-[9px] font-bold text-white">
+                      Auto Sobel
+                    </span>
+                  )}
+                  {!autoNormalEnabled && compiled.result?.stats.dxt5nmDetected && (
                     <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-500/90 text-[9px] font-bold text-black">
                       DXT5nm Fixed
                     </span>
@@ -575,6 +599,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
                     if (f) {
                       try {
                         setError(null);
+                        setAutoNormalEnabled(false);
                         if (f.name.toLowerCase().endsWith('.rx3')) {
                           const res = await loadRx3TextureArchive(f);
                           if (res.normal) setNormalImg(res.normal);
@@ -589,6 +614,75 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
                   }}
                 />
               </div>
+            </div>
+
+            {/* Auto Normal Map Generator from Color Texture */}
+            <div className="rounded-xl bg-surface-2/80 border border-white/[0.07] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer font-medium">
+                  <input
+                    type="checkbox"
+                    checked={autoNormalEnabled}
+                    disabled={!colorImg}
+                    onChange={(e) => setAutoNormalEnabled(e.target.checked)}
+                    className="rounded accent-indigo-400"
+                  />
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                    Auto-Generate Normal from Color
+                  </span>
+                </label>
+                {autoNormalEnabled && (
+                  <span className="text-[10px] font-mono text-indigo-300">
+                    {autoNormalStrength.toFixed(1)}x
+                  </span>
+                )}
+              </div>
+              {autoNormalEnabled && colorImg && (
+                <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                        <span>Bump Strength</span>
+                        <span className="font-mono text-slate-300">{autoNormalStrength.toFixed(1)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={6.0}
+                        step={0.1}
+                        value={autoNormalStrength}
+                        onChange={(e) => setAutoNormalStrength(parseFloat(e.target.value))}
+                        className="w-full accent-indigo-400 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                        <span>Smoothing</span>
+                        <span className="font-mono text-slate-300">{autoNormalSmooth}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={1}
+                        value={autoNormalSmooth}
+                        onChange={(e) => setAutoNormalSmooth(parseInt(e.target.value, 10))}
+                        className="w-full accent-indigo-400 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoNormalInvert}
+                      onChange={(e) => setAutoNormalInvert(e.target.checked)}
+                      className="rounded accent-indigo-400"
+                    />
+                    <span>Invert seams / height</span>
+                  </label>
+                </div>
+              )}
             </div>
           </div>
 

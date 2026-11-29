@@ -8,10 +8,12 @@ import {
   FileBox,
   Image as ImageIcon,
   Info,
+  Loader2,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { convertToMobileRx3, triggerDownload } from '../engine/converter';
+import { exportMeshToGlb, exportMeshToObjZip } from '../engine/exporters';
 import { generateDemoBallAssets } from '../engine/geometry';
 import {
   classifyDroppedFiles,
@@ -56,6 +58,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
   const [tab, setTab] = useState<InspectorTab>('overview');
   const [selectedTexIdx, setSelectedTexIdx] = useState(0);
   const [selectedMipIdx, setSelectedMipIdx] = useState(0);
+  const [exporting, setExporting] = useState<'glb' | 'obj' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -236,10 +239,40 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
   const activeMip = activeTex?.mips[Math.min(selectedMipIdx, Math.max(0, activeTex.mips.length - 1))];
   const activeMipUrl = useMemo(() => (activeMip ? rgbaToDataUrl(activeMip) : ''), [activeMip]);
 
+  const handleExportGlb = async () => {
+    if (!mesh) return;
+    setExporting('glb');
+    setError(null);
+    try {
+      const stem = mesh.sourceName.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') || 'fifa_ball';
+      const blob = await exportMeshToGlb(mesh, colorImg, normalImg, stem);
+      triggerDownload(blob, `${stem}.glb`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleExportObjZip = async () => {
+    if (!mesh) return;
+    setExporting('obj');
+    setError(null);
+    try {
+      const stem = mesh.sourceName.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_') || 'fifa_ball';
+      const blob = await exportMeshToObjZip(mesh, colorImg, normalImg, stem);
+      triggerDownload(blob, `${stem}_obj.zip`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return (
-    <div className="flex flex-col lg:flex-row h-full w-full overflow-hidden">
+    <div className="flex flex-col lg:flex-row lg:h-full w-full lg:overflow-hidden">
       {/* Main 3D Stage */}
-      <div className="relative flex-1 min-h-[360px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
+      <div className="relative h-[44vh] min-h-[300px] max-h-[480px] lg:h-full lg:max-h-none lg:flex-1 border-b lg:border-b-0 lg:border-r border-white/[0.07]">
         <Viewport3D
           mesh={viewportMesh}
           colorTexture={colorImg}
@@ -263,7 +296,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
       </div>
 
       {/* Right Inspector Drawer */}
-      <aside className="w-full lg:w-[420px] xl:w-[450px] bg-surface-1 flex flex-col overflow-hidden">
+      <aside className="w-full lg:w-[420px] xl:w-[450px] bg-surface-1 flex flex-col lg:overflow-hidden">
         {/* Top File Drop & Action Bar */}
         <div className="p-3.5 border-b border-white/[0.07] space-y-2.5">
           <div className="flex items-center gap-2">
@@ -292,6 +325,40 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Reverse Export: .RX3 -> .GLB / .OBJ for Blender & Prisma3D */}
+          {mesh && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={handleExportGlb}
+                className="py-1.5 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 disabled:opacity-50 border border-white/10 hover:border-sky-400/40 text-[11px] font-medium text-slate-200 flex items-center justify-center gap-1.5 transition"
+                title="Export 3D model + embedded textures as .glb (Blender / Prisma3D Android)"
+              >
+                {exporting === 'glb' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-sky-400" />
+                )}
+                Export .GLB
+              </button>
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={handleExportObjZip}
+                className="py-1.5 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 disabled:opacity-50 border border-white/10 hover:border-indigo-400/40 text-[11px] font-medium text-slate-200 flex items-center justify-center gap-1.5 transition"
+                title="Export .obj + .mtl + PNG textures in a ZIP"
+              >
+                {exporting === 'obj' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-indigo-400" />
+                )}
+                Export .OBJ + PNGs
+              </button>
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
