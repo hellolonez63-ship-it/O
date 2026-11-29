@@ -67,10 +67,7 @@ jobs:
 
           from System import Array, Byte
           from BCnEncoder.Encoder import BcEncoder, CompressionQuality
-          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat, RawFormat, Rgba32
-
-          print("BcEncoder Encode methods:", [m for m in dir(BcEncoder) if "Encode" in m])
-          print("RawFormat members:", [m for m in dir(RawFormat) if not m.startswith("_")])
+          from BCnEncoder.Shared import CompressionFormat, OutputFileFormat, RawFormat
 
           def make_dds_bc3(w, h, mipmaps_data):
               DDSD_CAPS = 0x1
@@ -115,25 +112,6 @@ jobs:
               )
               return header + b"".join(bytes(m) for m in mipmaps_data)
 
-          def encode_mip_with_bc3(enc, cur_im):
-              cw, ch = cur_im.size
-              raw_bytes = cur_im.tobytes()
-              raw_arr = Array[Byte](list(raw_bytes))
-              for fmt_name in ["Rgba32", "RGBA", "Bgra32"]:
-                  rf = getattr(RawFormat, fmt_name, None)
-                  if rf is not None:
-                      try:
-                          return bytes(enc.EncodeToRawBytes(raw_arr, cw, ch, rf))
-                      except Exception:
-                          pass
-              grid = Array.CreateInstance(Rgba32, ch, cw)
-              for y in range(ch):
-                  row_off = y * cw * 4
-                  for x in range(cw):
-                      px_off = row_off + x * 4
-                      grid[y, x] = Rgba32(raw_bytes[px_off], raw_bytes[px_off+1], raw_bytes[px_off+2], raw_bytes[px_off+3])
-              return bytes(enc.EncodeToRawBytes(grid))
-
           def png_to_dds(png_path, dds_path):
               im = Image.open(png_path).convert("RGBA")
               w, h = im.size
@@ -147,7 +125,9 @@ jobs:
               cur_im = im
               while True:
                   cw, ch = cur_im.size
-                  mipmaps.append(encode_mip_with_bc3(enc, cur_im))
+                  raw_arr = Array[Byte](list(cur_im.tobytes()))
+                  encoded_mip = enc.EncodeToRawBytes(raw_arr, cw, ch, RawFormat.Rgba)
+                  mipmaps.append(bytes(encoded_mip))
                   if cw == 1 and ch == 1:
                       break
                   cur_im = cur_im.resize((max(1, cw // 2), max(1, ch // 2)), Image.Resampling.BILINEAR)
