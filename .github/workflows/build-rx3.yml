@@ -81,8 +81,10 @@ jobs:
           }
           # restore real extensions (gdown strips them for /file/d/ links)
           $bytes = [System.IO.File]::ReadAllBytes("work_input\model")[0..3]
+          $modelPath = "work_input\model.obj"
           if ($bytes[0] -eq 0x67 -and $bytes[1] -eq 0x6C -and $bytes[2] -eq 0x54 -and $bytes[3] -eq 0x46) {
             Rename-Item "work_input\model" "model.glb"      # 'glTF' magic
+            $modelPath = "work_input\model.glb"
           } else {
             Rename-Item "work_input\model" "model.obj"
             # OBJ files reference their .mtl by name; fetch it if an URL was given
@@ -104,6 +106,7 @@ jobs:
             }
           }
           Get-ChildItem work_input | ForEach-Object { Write-Host "downloaded: $($_.Name) ($($_.Length) bytes)" }
+          "MODEL_PATH=$modelPath" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Convert any PNG textures to mipmapped DXT DDS
         shell: pwsh
@@ -149,8 +152,9 @@ jobs:
           $ballId = "${{ github.event.inputs.ball_id }}"
           if (-not $ballId) { $ballId = "951" }
           New-Item -ItemType Directory -Force -Path "work_output" | Out-Null
+          Write-Host "model path = [$env:MODEL_PATH]"
           $bargs = @(
-            "--model", "work_input\model",
+            "--model", "$env:MODEL_PATH",
             "--ball-id", $ballId,
             "--out-dir", "work_output",
             "--addon-dir", "addon_repo\fifa_tools"
