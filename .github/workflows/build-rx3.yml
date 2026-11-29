@@ -21,7 +21,7 @@ jobs:
           gdown "https://drive.google.com/file/d/1iJMyaOW083HsZZWwdf_7ZbDlvH_bPeu2/view?usp=drivesdk" -O "work_input\ball951_n_nrm.png"
           gdown "https://drive.google.com/file/d/1jmdSZNgiFWhYjVNppBTPk2w1rYkjFlnz/view?usp=drivesdk" -O "work_input\ball951_s_srm.png"
 
-      - name: Clone FIFA-3D-Importer-Exporter and inspect unpacked libs
+      - name: Clone FIFA-3D-Importer-Exporter, unpack libs, and patch DLL name
         shell: pwsh
         run: |
           git clone --depth 1 https://github.com/DeathGOD7/FIFA-3D-Importer-Exporter.git
@@ -30,7 +30,10 @@ jobs:
           if (Test-Path $libsTar) {
             tar -xzf $libsTar -C $addonDir
           }
-          Get-ChildItem -Path "FIFA-3D-Importer-Exporter" -Recurse | ForEach-Object { $_.FullName }
+          $se7enPy = "$addonDir\scripts\fifa3D_se7en.py"
+          if (Test-Path $se7enPy) {
+            (Get-Content $se7enPy -Raw) -replace "FIFALibrary_v22\.02\.11_x64_Beta", "FIFALibrary_v22.06.29_x64" | Set-Content -Path $se7enPy -NoNewline
+          }
 
       - name: Install Blender, Pillow, and pythonnet
         shell: pwsh
@@ -70,16 +73,6 @@ jobs:
           for p in [os.getcwd(), repo_dir, addon_repo_dir, scripts_dir]:
               if os.path.isdir(p) and p not in sys.path:
                   sys.path.insert(0, p)
-
-          for root, _, files in os.walk(addon_repo_dir):
-              if any(f.lower().endswith(".dll") for f in files):
-                  if root not in sys.path:
-                      sys.path.insert(0, root)
-                  if hasattr(os, "add_dll_directory"):
-                      try:
-                          os.add_dll_directory(root)
-                      except Exception:
-                          pass
 
           ZERO_44 = bytes([0] * 44)
           ZERO_4 = bytes([0] * 4)
@@ -129,12 +122,9 @@ jobs:
           bpy.ops.wm.read_factory_settings(use_empty=True)
 
           import clr
-          for root, _, files in os.walk(addon_repo_dir):
-              for f in files:
-                  if f.lower().startswith("fifalibrary") and f.lower().endswith(".dll"):
-                      full_p = os.path.join(root, f)
-                      log(f"Found library DLL: {full_p}")
-                      clr.AddReference(full_p)
+          lib_dll = os.path.join(addon_repo_dir, "FIFALibrary_v22.06.29_x64.dll")
+          if os.path.exists(lib_dll):
+              clr.AddReference(lib_dll)
 
           import fifa_tools
           fifa_tools.register()
