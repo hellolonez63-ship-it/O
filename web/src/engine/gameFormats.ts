@@ -575,14 +575,255 @@ export function parsePskFile(bytes: Uint8Array, sourceName: string): MeshData {
 }
 
 // ============================================================================
-// 5. RENDERWARE BINARY STREAM (.dff — GTA / Classic EA Sports)
+// 5. RENDERWARE BINARY STREAM (.dff + .txd — GTA / Classic EA Sports)
 // ============================================================================
-export function parseDffFile(bytes: Uint8Array, sourceName: string): MeshData {
+function readFixedCString(bytes: Uint8Array, offset: number, maxLen: number): string {
+  let end = offset;
+  const limit = Math.min(bytes.byteLength, offset + maxLen);
+  while (end < limit && bytes[end] !== 0) end++;
+  let out = '';
+  for (let i = offset; i < end; i++) out += String.fromCharCode(bytes[i]);
+  return out.trim();
+}
+
+function isLikelyNormalTexName(name: string): boolean {
+  const low = name.toLowerCase();
+  return (
+    low.includes('_nrm') ||
+    low.includes('_nm') ||
+    low.includes('normal') ||
+    low.includes('bump') ||
+    low.endsWith('_n')
+  );
+}
+
+/**
+ * Parse a RenderWare Texture Dictionary (.txd, chunk 0x0016) into RGBA images.
+ * Supports D3D8 (GTA III/VC) & D3D9 (GTA SA / RW 3.6) TextureNative chunks:
+ * DXT1, DXT3, DXT5, BGRA8888, BGRX888, RGB565, ARGB1555, ARGB4444, and PAL8.
+ */
+export function parseTxdFile(bytes: Uint8Array, sourceName: string): RgbaImage[] {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const textures: RgbaImage[] = [];
+
+  const decodeNative = (structStart: number, structEnd: number) => {
+    if (structStart + 88 > structEnd) return;
+    const platformId = dv.getUint32(structStart, true); // 8 = D3D8, 9 = D3D9
+    const name = readFixedCString(bytes, structStart + 8, 32) || `txd_tex_${textures.length}`;
+    const rasterFormat = dv.getUint32(structStart + 0x48, true);
+    const d3dFmtOrAlpha = dv.getUint32(structStart + 0x4c, true);
+    const width = dv.getUint16(structStart + 0x50, true);
+    const height = dv.getUint16(structStart + 0x52, true);
+    const depth = bytes[structStart + 0x54];
+    const compressionOrFlags = bytes[structStart + 0x57];
+
+    if (width === 0 || height === 0 || width > 8192 || height > 8192) return;
+
+    let cur = structStart + 88;
+    const isPal8 = (rasterFormat & 0x2000) !== 0;
+    const isPal4 = (rasterFormat & 0x4000) !== 0;
+    let palette: Uint8Array | null = null;
+
+    if (isPal8) {
+      if (cur + 1024 > structEnd) return;
+      palette = bytes.subarray(cur, cur + 1024);
+      cur += 1024;
+    } else if (isPal4) {
+      if (cur + 64 > structEnd) return;
+      palette = bytes.subarray(cur, cur + 64);
+      cur += 64;
+    }
+
+    if (cur + 4 > structEnd) return;
+    const mip0Size = dv.getUint32(cur, true);
+    cur += 4;
+    if (mip0Size === 0 || cur + mip0Size > structEnd) return;
+    const payload = bytes.subarray(cur, cur + mip0Size);
+
+    // Detect DXT FourCC (D3D9) or compression byte (D3D8)
+    const fourCC = String.fromCharCode(
+      d3dFmtOrAlpha & 0xff,
+      (d3dFmtOrAlpha >> 8) & 0xff,
+      (d3dFmtOrAlpha >> 16) & 0xff,
+      (d3dFmtOrAlpha >> 24) & 0xff,
+    );
+    const isDxt1 =
+      (platformId === 9 && fourCC === 'DXT1') ||
+      (platformId === 8 && compressionOrFlags === 1);
+    const isDxt3 =
+      (platformId === 9 && fourCC === 'DXT3') ||
+      (platformId === 8 && compressionOrFlags === 3);
+    const isDxt5 =
+      (platformId === 9 && fourCC === 'DXT5') ||
+      (platformId === 8 && compressionOrFlags === 5);
+
+    let rgba: Uint8ClampedArray;
+    let fmtLabel = 'RGBA8';
+
+    if (isDxt1) {
+      rgba = decodeDxt1(payload, width, height);
+      fmtLabel = 'DXT1';
+    } else if (isDxt3) {
+      rgba = decodeDxt3(payload, width, height);
+      fmtLabel = 'DXT3';
+    } else if (isDxt5) {
+      rgba = decodeDxt5(payload, width, height);
+      fmtLabel = 'DXT5';
+    } else if (palette && isPal8) {
+      rgba = new Uint8ClampedArray(width * height * 4);
+      const count = Math.min(width * height, payload.byteLength);
+      for (let i = 0; i < count; i++) {
+        const pi = payload[i] * 4;
+        rgba[i * 4] = palette[pi];
+        rgba[i * 4 + 1] = palette[pi + 1];
+        rgba[i * 4 + 2] = palette[pi + 2];
+        rgba[i * 4 + 3] = palette[pi + 3];
+      }
+      fmtLabel = 'PAL8';
+    } else if (palette && isPal4) {
+      rgba = new Uint8ClampedArray(width * height * 4);
+      const total = width * height;
+      for (let i = 0; i < total; i++) {
+        const b = payload[i >> 1] ?? 0;
+        const idx = (i & 1) === 0 ? b & 0x0f : (b >> 4) & 0x0f;
+        const pi = idx * 4;
+        rgba[i * 4] = palette[pi];
+        rgba[i * 4 + 1] = palette[pi + 1];
+        rgba[i * 4 + 2] = palette[pi + 2];
+        rgba[i * 4 + 3] = palette[pi + 3];
+      }
+      fmtLabel = 'PAL4';
+    } else if (depth === 16 || (rasterFormat & 0x0f00) === 0x0200 || (rasterFormat & 0x0f00) === 0x0100 || (rasterFormat & 0x0f00) === 0x0300) {
+      rgba = new Uint8ClampedArray(width * height * 4);
+      const pdv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      const baseFmt = rasterFormat & 0x0f00;
+      const count = Math.min(width * height, Math.floor(payload.byteLength / 2));
+      for (let i = 0; i < count; i++) {
+        const v = pdv.getUint16(i * 2, true);
+        if (baseFmt === 0x0200) {
+          // RGB565
+          rgba[i * 4] = Math.round(((v >> 11) & 0x1f) * (255 / 31));
+          rgba[i * 4 + 1] = Math.round(((v >> 5) & 0x3f) * (255 / 63));
+          rgba[i * 4 + 2] = Math.round((v & 0x1f) * (255 / 31));
+          rgba[i * 4 + 3] = 255;
+        } else if (baseFmt === 0x0300) {
+          // ARGB4444
+          rgba[i * 4] = ((v >> 8) & 0x0f) * 17;
+          rgba[i * 4 + 1] = ((v >> 4) & 0x0f) * 17;
+          rgba[i * 4 + 2] = (v & 0x0f) * 17;
+          rgba[i * 4 + 3] = ((v >> 12) & 0x0f) * 17;
+        } else {
+          // ARGB1555
+          rgba[i * 4] = Math.round(((v >> 10) & 0x1f) * (255 / 31));
+          rgba[i * 4 + 1] = Math.round(((v >> 5) & 0x1f) * (255 / 31));
+          rgba[i * 4 + 2] = Math.round((v & 0x1f) * (255 / 31));
+          rgba[i * 4 + 3] = (v & 0x8000) ? 255 : 0;
+        }
+      }
+      fmtLabel = baseFmt === 0x0200 ? 'RGB565' : baseFmt === 0x0300 ? 'ARGB4444' : 'ARGB1555';
+    } else {
+      // Uncompressed 32-bit BGRA8888 (0x0500) or BGRX888 (0x0600)
+      rgba = new Uint8ClampedArray(width * height * 4);
+      const hasAlpha = (rasterFormat & 0x0f00) !== 0x0600;
+      const count = Math.min(width * height, Math.floor(payload.byteLength / 4));
+      for (let i = 0; i < count; i++) {
+        const s = i * 4;
+        rgba[s] = payload[s + 2];     // R (from BGRA)
+        rgba[s + 1] = payload[s + 1]; // G
+        rgba[s + 2] = payload[s];     // B
+        rgba[s + 3] = hasAlpha ? payload[s + 3] : 255;
+      }
+      fmtLabel = hasAlpha ? 'BGRA8888' : 'BGRX888';
+    }
+
+    textures.push({
+      width,
+      height,
+      data: rgba,
+      name,
+      sourceFormat: `TXD (${fmtLabel})`,
+    });
+  };
+
+  const walk = (start: number, end: number) => {
+    let p = start;
+    while (p + 12 <= end) {
+      const type = dv.getUint32(p, true);
+      const size = dv.getUint32(p + 4, true);
+      const bodyStart = p + 12;
+      const bodyEnd = Math.min(end, bodyStart + size);
+
+      if (type === 0x0015) {
+        // TextureNative -> first child is Struct (0x0001)
+        if (bodyStart + 12 <= bodyEnd && dv.getUint32(bodyStart, true) === 0x0001) {
+          const sSize = dv.getUint32(bodyStart + 4, true);
+          decodeNative(bodyStart + 12, Math.min(bodyEnd, bodyStart + 12 + sSize));
+        }
+      } else if (type === 0x0016) {
+        // TextureDictionary -> recurse into children
+        walk(bodyStart, bodyEnd);
+      }
+
+      p = bodyEnd;
+    }
+  };
+
+  walk(0, bytes.byteLength);
+  if (textures.length === 0) {
+    throw new Error(`No decodable textures found in RenderWare TXD "${sourceName}"`);
+  }
+  return textures;
+}
+
+export function parseDffFile(
+  bytes: Uint8Array,
+  sourceName: string,
+  companionTxdBytes?: Uint8Array,
+  companionTxdName?: string,
+): MeshData {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const posList: number[] = [];
+  const nrmList: number[] = [];
   const uvList: number[] = [];
   const idxList: number[] = [];
+  const referencedTexNames: string[] = [];
+  let hasAnyUvs = false;
+  let hasAnyNormals = false;
   let baseVert = 0;
+
+  const extractMaterialTexNames = (start: number, end: number) => {
+    let p = start;
+    while (p + 12 <= end) {
+      const type = dv.getUint32(p, true);
+      const size = dv.getUint32(p + 4, true);
+      const bodyStart = p + 12;
+      const bodyEnd = Math.min(end, bodyStart + size);
+
+      if (type === 0x0008 || type === 0x0007) {
+        // MaterialList (0x0008) or Material (0x0007) -> recurse
+        extractMaterialTexNames(bodyStart, bodyEnd);
+      } else if (type === 0x0006) {
+        // Texture (0x0006) -> first String (0x0002) child is the diffuse/normal texture name
+        let tp = bodyStart;
+        while (tp + 12 <= bodyEnd) {
+          const cType = dv.getUint32(tp, true);
+          const cSize = dv.getUint32(tp + 4, true);
+          const cBody = tp + 12;
+          const cEnd = Math.min(bodyEnd, cBody + cSize);
+          if (cType === 0x0002) {
+            const name = readFixedCString(bytes, cBody, cEnd - cBody);
+            if (name && !referencedTexNames.includes(name)) {
+              referencedTexNames.push(name);
+            }
+            break; // First string is texture name (second is alpha mask)
+          }
+          tp = cEnd;
+        }
+      }
+
+      p = bodyEnd;
+    }
+  };
 
   const walk = (start: number, end: number) => {
     let p = start;
@@ -593,7 +834,7 @@ export function parseDffFile(bytes: Uint8Array, sourceName: string): MeshData {
       const bodyEnd = Math.min(end, bodyStart + size);
 
       if (type === 0x000f) {
-        // RW Geometry -> first child is Struct (0x0001)
+        // RW Geometry -> first child is Struct (0x0001), sibling includes MaterialList (0x0008)
         if (bodyStart + 12 <= bodyEnd && dv.getUint32(bodyStart, true) === 0x0001) {
           const sSize = dv.getUint32(bodyStart + 4, true);
           const sOff = bodyStart + 12;
@@ -619,23 +860,43 @@ export function parseDffFile(bytes: Uint8Array, sourceName: string): MeshData {
               cur += numTexSets * numVerts * 8;
               const triStart = cur;
               cur += numTris * 8;
-              // Bounding sphere (16B) + hasPositions (4B) + hasNormals (4B)
+              // MorphTarget: bounding sphere (16B) + hasPositions (4B) + hasNormals (4B)
+              const hasPositions = cur + 20 <= sEnd ? dv.getUint32(cur + 16, true) !== 0 : true;
+              const hasNormals = cur + 24 <= sEnd ? dv.getUint32(cur + 20, true) !== 0 : false;
               cur += 24;
               const posStart = cur;
+              const nrmStart = posStart + (hasPositions ? numVerts * 12 : 0);
 
-              if (posStart + numVerts * 12 <= sEnd) {
+              if (hasPositions && posStart + numVerts * 12 <= sEnd) {
+                const readNorms = hasNormals && nrmStart + numVerts * 12 <= sEnd;
+                if (readNorms) hasAnyNormals = true;
+                if (numTexSets > 0) hasAnyUvs = true;
+
                 for (let i = 0; i < numVerts; i++) {
                   const po = posStart + i * 12;
+                  // Proper right-handed rotation from RW Z-up (x, y, z) -> Y-up (x, z, -y) (det = +1)
                   posList.push(
                     dv.getFloat32(po, true),
                     dv.getFloat32(po + 8, true),
-                    dv.getFloat32(po + 4, true),
+                    -dv.getFloat32(po + 4, true),
                   );
+                  if (readNorms) {
+                    const no = nrmStart + i * 12;
+                    nrmList.push(
+                      dv.getFloat32(no, true),
+                      dv.getFloat32(no + 8, true),
+                      -dv.getFloat32(no + 4, true),
+                    );
+                  } else {
+                    nrmList.push(0, 1, 0);
+                  }
                   if (numTexSets > 0 && uvStart + i * 8 + 8 <= sEnd) {
                     uvList.push(
                       dv.getFloat32(uvStart + i * 8, true),
                       dv.getFloat32(uvStart + i * 8 + 4, true),
                     );
+                  } else {
+                    uvList.push(0, 0);
                   }
                 }
                 for (let t = 0; t < numTris; t++) {
@@ -650,6 +911,8 @@ export function parseDffFile(bytes: Uint8Array, sourceName: string): MeshData {
               }
             }
           }
+          // Scan remaining children of Geometry (MaterialList 0x0008, Extensions, etc.)
+          extractMaterialTexNames(sEnd, bodyEnd);
         }
       } else if (type === 0x0010 || type === 0x001a) {
         // Clump or GeometryList -> recurse
@@ -661,13 +924,59 @@ export function parseDffFile(bytes: Uint8Array, sourceName: string): MeshData {
   };
 
   walk(0, bytes.byteLength);
-  return finalizeCustomMesh(
+
+  // Pair companion .txd textures using DFF MaterialList texture names + normal-map heuristics
+  let extractedColor: RgbaImage | null = null;
+  let extractedNormal: RgbaImage | null = null;
+  const warnings: string[] = [];
+
+  if (companionTxdBytes) {
+    try {
+      const txdTextures = parseTxdFile(companionTxdBytes, companionTxdName || 'companion.txd');
+      const byLower = new Map(txdTextures.map((t) => [(t.name || '').toLowerCase(), t]));
+
+      // 1. Prefer exact material texture references from the DFF MaterialList
+      for (const refName of referencedTexNames) {
+        const hit = byLower.get(refName.toLowerCase());
+        if (!hit) continue;
+        if (isLikelyNormalTexName(refName)) {
+          if (!extractedNormal) extractedNormal = hit;
+        } else if (!extractedColor) {
+          extractedColor = hit;
+        }
+      }
+
+      // 2. Fallback to remaining textures in the TXD dictionary
+      for (const tex of txdTextures) {
+        const isNrm = isLikelyNormalTexName(tex.name || '');
+        if (isNrm && !extractedNormal) {
+          extractedNormal = tex;
+        } else if (!isNrm && !extractedColor) {
+          extractedColor = tex;
+        }
+      }
+      if (!extractedColor && txdTextures.length > 0) {
+        extractedColor = txdTextures[0];
+      }
+    } catch (err) {
+      warnings.push(
+        `Could not decode companion TXD "${companionTxdName || 'companion.txd'}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  const mesh = finalizeCustomMesh(
     new Float64Array(posList),
-    uvList.length === (posList.length / 3) * 2 ? new Float64Array(uvList) : null,
+    hasAnyUvs ? new Float64Array(uvList) : null,
     new Uint32Array(idxList),
     sourceName,
-    'RenderWare (.dff)',
+    companionTxdBytes ? 'RenderWare (.dff + .txd)' : 'RenderWare (.dff)',
+    { extractedColor, extractedNormal, warnings },
   );
+  if (hasAnyNormals && nrmList.length === posList.length) {
+    mesh.normals = new Float64Array(nrmList);
+  }
+  return mesh;
 }
 
 // ============================================================================

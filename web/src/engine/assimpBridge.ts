@@ -57,7 +57,11 @@ async function getAssimpModule(): Promise<AssimpModule> {
   if (cachedModulePromise) return cachedModulePromise;
 
   cachedModulePromise = (async () => {
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      typeof document.querySelector === 'function'
+    ) {
       await loadScriptOnce('/wasm/assimpjs.js');
       if (typeof window.assimpjs !== 'function') {
         throw new Error('Assimp WASM factory failed to initialize');

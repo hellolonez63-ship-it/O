@@ -111,6 +111,7 @@ export const TEXTURE_EXTENSIONS = [
   '.avif',
   '.dds',
   '.ftex',
+  '.txd',
   '.tga',
   '.tif',
   '.tiff',
@@ -124,7 +125,7 @@ export const TEXTURE_EXTENSIONS = [
 export const FORMAT_CATEGORY_SUMMARY = [
   {
     title: 'Modern & FIFA / Game Engines',
-    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .usd, .usda, .usdc, .psk, .pskx, .dff, .rwx',
+    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .usd, .usda, .usdc, .psk, .pskx, .dff, .txd, .rwx',
   },
   {
     title: 'Assimp WASM Studio & Classic Game Formats',
@@ -136,7 +137,7 @@ export const FORMAT_CATEGORY_SUMMARY = [
   },
   {
     title: 'Textures & Archives',
-    formats: '.zip, .png, .jpg, .webp, .avif, .dds, .ftex, .tga, .tif, .tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
+    formats: '.zip, .png, .jpg, .webp, .avif, .dds, .ftex, .txd, .tga, .tif, .tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
   },
 ] as const;
 
@@ -410,33 +411,67 @@ function collectBufferGeometry(
   return collectThreeObjectMeshes(mesh, sourceName, sourceFormat, flipVFromOpenGL);
 }
 
-/** Build a LoadingManager that resolves companion .bin / texture URIs from an unpacked ZIP. */
+function cleanCompanionUri(rawUrl: string): string {
+  let decoded = rawUrl;
+  try {
+    decoded = decodeURIComponent(rawUrl);
+  } catch {
+    decoded = rawUrl;
+  }
+  return decoded
+    .replace(/\\/g, '/')
+    .replace(/^(\.?\/)+/, '')
+    .toLowerCase();
+}
+
+function findCompanionFile(companionMap: Map<string, File> | undefined, rawUrl: string): File | null {
+  if (!companionMap || companionMap.size === 0) return null;
+  const cleaned = cleanCompanionUri(rawUrl);
+  return companionMap.get(cleaned) ?? companionMap.get(baseNameOf(cleaned)) ?? null;
+}
+
+const TRANSPARENT_1X1_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+const NON_BROWSER_TEX_EXTS = new Set(['.tga', '.dds', '.ftex', '.txd', '.tif', '.tiff', '.hdr', '.exr']);
+
+/** Build a LoadingManager that resolves companion .bin / texture URIs from an unpacked ZIP or multi-file drop. */
 function makeCompanionManager(companionMap?: Map<string, File>): {
   manager: THREE.LoadingManager;
+  missingUris: string[];
+  deferredTexFiles: Map<string, File>;
   revokeAll: () => void;
 } {
   const manager = new THREE.LoadingManager();
   const blobUrls: string[] = [];
+  const missingUris: string[] = [];
+  const deferredTexFiles = new Map<string, File>();
 
-  if (companionMap && companionMap.size > 0) {
-    manager.setURLModifier((rawUrl: string) => {
-      if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
-      const cleaned = decodeURIComponent(rawUrl)
-        .replace(/\\/g, '/')
-        .replace(/^\.?\//, '')
-        .toLowerCase();
-      const hit = companionMap.get(cleaned) ?? companionMap.get(baseNameOf(cleaned));
-      if (hit) {
-        const blobUrl = URL.createObjectURL(hit);
-        blobUrls.push(blobUrl);
-        return blobUrl;
+  manager.setURLModifier((rawUrl: string) => {
+    if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
+    const hit = findCompanionFile(companionMap, rawUrl);
+    if (hit) {
+      // Non-browser image formats (.tga/.dds/.ftex/.txd/.tif/.hdr/.exr) are decoded via decodeImageFile()
+      if (NON_BROWSER_TEX_EXTS.has(getExtension(hit.name))) {
+        deferredTexFiles.set(rawUrl, hit);
+        return TRANSPARENT_1X1_PNG;
       }
-      return rawUrl;
-    });
-  }
+      const blobUrl = URL.createObjectURL(hit);
+      blobUrls.push(blobUrl);
+      return blobUrl;
+    }
+    // Blender/Assimp relative URIs like "//texture_0001.jpg" would otherwise trigger a broken network fetch
+    if (rawUrl.startsWith('//') || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
+      if (!missingUris.includes(rawUrl)) missingUris.push(rawUrl);
+      return TRANSPARENT_1X1_PNG;
+    }
+    return rawUrl;
+  });
 
   return {
     manager,
+    missingUris,
+    deferredTexFiles,
     revokeAll: () => {
       for (const u of blobUrls) URL.revokeObjectURL(u);
     },
@@ -487,13 +522,81 @@ async function parseGlbBufferToMesh(
   formatLabel: string,
   companionMap?: Map<string, File>,
 ): Promise<MeshData> {
-  const { manager, revokeAll } = makeCompanionManager(companionMap);
+  const { manager, missingUris, deferredTexFiles, revokeAll } = makeCompanionManager(companionMap);
   try {
     const loader = new GLTFLoader(manager);
     const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
       loader.parse(glbBytes, '', (res) => resolve(res), (err) => reject(err));
     });
-    return collectThreeObjectMeshes(gltf.scene, sourceName, formatLabel, false);
+    const mesh = collectThreeObjectMeshes(gltf.scene, sourceName, formatLabel, false);
+
+    // Clear 1x1 placeholder textures injected for missing or deferred (.tga/.dds) URIs
+    if (missingUris.length > 0 || deferredTexFiles.size > 0) {
+      if (mesh.extractedColor && mesh.extractedColor.width === 1 && mesh.extractedColor.height === 1) {
+        mesh.extractedColor = null;
+      }
+      if (mesh.extractedNormal && mesh.extractedNormal.width === 1 && mesh.extractedNormal.height === 1) {
+        mesh.extractedNormal = null;
+      }
+    }
+
+    // Inspect GLB JSON chunk for external image URIs (e.g. Blender "//DROPLETS.tga" or "//texture_0001.jpg")
+    const bytes = new Uint8Array(glbBytes);
+    if (bytes.byteLength >= 20 && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) {
+      try {
+        const dv = new DataView(glbBytes);
+        const jsonLen = dv.getUint32(12, true);
+        const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen))) as {
+          images?: Array<{ uri?: string; name?: string }>;
+          textures?: Array<{ source?: number }>;
+          materials?: Array<{
+            pbrMetallicRoughness?: { baseColorTexture?: { index?: number } };
+            normalTexture?: { index?: number };
+          }>;
+        };
+
+        for (const uri of missingUris) {
+          mesh.warnings.push(
+            `External texture "${uri}" referenced by "${sourceName}" was not included — drop it alongside the model or pack it in a .zip.`,
+          );
+        }
+
+        // Decode companion textures that browsers can't load via <img> (e.g. .tga, .dds, .ftex, .txd) or missed URIs
+        if (companionMap && companionMap.size > 0 && doc.images && doc.images.length > 0) {
+          const resolveImgIdx = async (texIdx?: number): Promise<RgbaImage | null> => {
+            if (texIdx === undefined) return null;
+            const srcIdx = doc.textures?.[texIdx]?.source;
+            if (srcIdx === undefined) return null;
+            const uri = doc.images?.[srcIdx]?.uri;
+            if (!uri) return null;
+            const hit = findCompanionFile(companionMap, uri);
+            if (!hit) return null;
+            try {
+              return await decodeImageFile(hit);
+            } catch {
+              return null;
+            }
+          };
+
+          for (const mat of doc.materials ?? []) {
+            if (!mesh.extractedColor) {
+              const cIdx = mat.pbrMetallicRoughness?.baseColorTexture?.index;
+              const img = await resolveImgIdx(cIdx);
+              if (img) mesh.extractedColor = img;
+            }
+            if (!mesh.extractedNormal) {
+              const nIdx = mat.normalTexture?.index;
+              const img = await resolveImgIdx(nIdx);
+              if (img) mesh.extractedNormal = img;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal JSON inspection error
+      }
+    }
+
+    return mesh;
   } finally {
     revokeAll();
   }
@@ -745,7 +848,24 @@ async function loadViaAssimpWasm(
   if (ext === '.mview') return { mesh: await parseMviewFile(bytes, file.name) };
   if (ext === '.fmdl') return { mesh: parseFmdlFile(bytes, file.name) };
   if (ext === '.psk' || ext === '.pskx') return { mesh: parsePskFile(bytes, file.name) };
-  if (ext === '.dff') return { mesh: parseDffFile(bytes, file.name) };
+  if (ext === '.dff') {
+    // Auto-pair companion RenderWare Texture Dictionary (.txd) if dropped alongside or inside the same .zip
+    let txdFile: File | null = null;
+    if (companionMap && companionMap.size > 0) {
+      const stem = file.name.replace(/\.[^.]+$/, '').toLowerCase();
+      txdFile = companionMap.get(`${stem}.txd`) ?? null;
+      if (!txdFile) {
+        for (const [, cf] of companionMap) {
+          if (getExtension(cf.name) === '.txd') {
+            txdFile = cf;
+            break;
+          }
+        }
+      }
+    }
+    const txdBytes = txdFile ? new Uint8Array(await txdFile.arrayBuffer()) : undefined;
+    return { mesh: parseDffFile(bytes, file.name, txdBytes, txdFile?.name) };
+  }
   if (ext === '.tri') return { mesh: parseTriFile(bytes, file.name) };
   if (ext === '.rwx') return { mesh: parseRwxText(new TextDecoder().decode(buf), file.name) };
   if (ext === '.mqo') return { mesh: parseMqoText(new TextDecoder().decode(buf), file.name) };
@@ -920,9 +1040,16 @@ export async function classifyDroppedFiles(rawFiles: File[]): Promise<Classified
     res.modelFile = modelCandidates[0];
   }
 
+  // If a RenderWare .dff is paired with a .txd, let parseDffFile extract both color & normal from the .txd via companionMap
+  const modelExt = res.modelFile ? getExtension(res.modelFile.name) : '';
+  const filteredTextureCandidates =
+    modelExt === '.dff'
+      ? textureCandidates.filter((tf) => getExtension(tf.name) !== '.txd')
+      : textureCandidates;
+
   // Classify image textures by filename heuristics
   const remaining: File[] = [];
-  for (const tf of textureCandidates) {
+  for (const tf of filteredTextureCandidates) {
     if (!res.normalFile && isNormalName(tf.name)) {
       res.normalFile = tf;
     } else if (!res.colorFile && isDiffuseName(tf.name)) {

@@ -2,7 +2,7 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
 import { decodeDds, decodeTga } from './dds';
-import { parseFtexFile } from './gameFormats';
+import { parseFtexFile, parseTxdFile } from './gameFormats';
 import type { RgbaImage } from './types';
 
 export function createFlatNormal(size: number): RgbaImage {
@@ -325,6 +325,22 @@ export async function decodeImageFile(file: File): Promise<RgbaImage> {
   const lower = file.name.toLowerCase();
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
+
+  // Check RenderWare Texture Dictionary (.txd, chunk 0x0016)
+  if (
+    lower.endsWith('.txd') ||
+    (bytes.byteLength >= 12 &&
+      bytes[0] === 0x16 &&
+      bytes[1] === 0x00 &&
+      bytes[2] === 0x00 &&
+      bytes[3] === 0x00)
+  ) {
+    const list = parseTxdFile(bytes, file.name);
+    const nonNormal = list.find(
+      (t) => !/(_nrm|_nm|normal|bump|_n)$/i.test(t.name || ''),
+    );
+    return nonNormal ?? list[0];
+  }
 
   // Check Fox Engine .ftex magic or extension (PES / eFootball ball textures!)
   if (
