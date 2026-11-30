@@ -1,5 +1,8 @@
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
 import { decodeDds, decodeTga } from './dds';
+import { parseFtexFile, parseTxdFile } from './gameFormats';
 import type { RgbaImage } from './types';
 
 export function createFlatNormal(size: number): RgbaImage {
@@ -317,11 +320,39 @@ export function generateMipChain(img: RgbaImage): RgbaImage[] {
   return levels;
 }
 
-/** Decode any uploaded image file (PNG, JPG, WebP, BMP, GIF, SVG, DDS, TGA) into RgbaImage. */
+/** Decode any uploaded image file (PNG, JPG, WebP, BMP, GIF, SVG, AVIF, DDS, TGA, TIFF, FTEX, HDR, EXR) into RgbaImage. */
 export async function decodeImageFile(file: File): Promise<RgbaImage> {
   const lower = file.name.toLowerCase();
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
+
+  // Check RenderWare Texture Dictionary (.txd, chunk 0x0016)
+  if (
+    lower.endsWith('.txd') ||
+    (bytes.byteLength >= 12 &&
+      bytes[0] === 0x16 &&
+      bytes[1] === 0x00 &&
+      bytes[2] === 0x00 &&
+      bytes[3] === 0x00)
+  ) {
+    const list = parseTxdFile(bytes, file.name);
+    const nonNormal = list.find(
+      (t) => !/(_nrm|_nm|normal|bump|_n)$/i.test(t.name || ''),
+    );
+    return nonNormal ?? list[0];
+  }
+
+  // Check Fox Engine .ftex magic or extension (PES / eFootball ball textures!)
+  if (
+    lower.endsWith('.ftex') ||
+    (bytes.byteLength >= 4 &&
+      bytes[0] === 0x46 &&
+      bytes[1] === 0x54 &&
+      bytes[2] === 0x45 &&
+      bytes[3] === 0x58)
+  ) {
+    return parseFtexFile(bytes, file.name);
+  }
 
   // Check DDS magic or extension
   if (
@@ -349,6 +380,41 @@ export async function decodeImageFile(file: File): Promise<RgbaImage> {
       name: file.name,
       sourceFormat: 'TIFF',
     };
+  }
+
+  if (lower.endsWith('.hdr') || lower.endsWith('.rgbe')) {
+    const loader = new RGBELoader();
+    const res = loader.parse(buf);
+    const pixels = res.width * res.height;
+    const rgba = new Uint8ClampedArray(pixels * 4);
+    const src = res.data as unknown as Float32Array | Uint16Array;
+    for (let i = 0; i < pixels; i++) {
+      // Tone-map HDR float values into displayable 0-255 sRGB
+      for (let c = 0; c < 3; c++) {
+        const v = Number(src[i * 4 + c]) || 0;
+        const mapped = v / (1 + Math.max(0, v));
+        rgba[i * 4 + c] = Math.max(0, Math.min(255, Math.round(Math.pow(Math.max(0, mapped), 1 / 2.2) * 255)));
+      }
+      rgba[i * 4 + 3] = 255;
+    }
+    return { width: res.width, height: res.height, data: rgba, name: file.name, sourceFormat: 'HDR' };
+  }
+
+  if (lower.endsWith('.exr')) {
+    const loader = new EXRLoader();
+    const res = loader.parse(buf);
+    const pixels = res.width * res.height;
+    const rgba = new Uint8ClampedArray(pixels * 4);
+    const src = res.data as unknown as Float32Array | Uint16Array;
+    for (let i = 0; i < pixels; i++) {
+      for (let c = 0; c < 3; c++) {
+        const v = Number(src[i * 4 + c]) || 0;
+        const mapped = v / (1 + Math.max(0, v));
+        rgba[i * 4 + c] = Math.max(0, Math.min(255, Math.round(Math.pow(Math.max(0, mapped), 1 / 2.2) * 255)));
+      }
+      rgba[i * 4 + 3] = 255;
+    }
+    return { width: res.width, height: res.height, data: rgba, name: file.name, sourceFormat: 'EXR' };
   }
 
   return decodeBrowserImageBlob(new Blob([buf], { type: file.type || 'image/png' }), file.name);

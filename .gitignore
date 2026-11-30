@@ -9,6 +9,7 @@ FIFA16_*.zip
 .venv/
 web/node_modules/
 web/dist/
+web/public/wasm/
 .wrangler/
 *.tsbuildinfo
 

@@ -8,24 +8,72 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { KMZLoader } from 'three/examples/jsm/loaders/KMZLoader.js';
 import { LWOLoader } from 'three/examples/jsm/loaders/LWOLoader.js';
 import { MD2Loader } from 'three/examples/jsm/loaders/MD2Loader.js';
+import { MMDLoader } from 'three/examples/jsm/loaders/MMDLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
+import { VOXLoader, VOXMesh } from 'three/examples/jsm/loaders/VOXLoader.js';
 import { VRMLLoader } from 'three/examples/jsm/loaders/VRMLLoader.js';
 import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
 
+import { ASSIMP_EXTENSIONS, convertWithAssimpToGlb } from './assimpBridge';
+import {
+  parseBabylonJson,
+  parseDffFile,
+  parseFmdlFile,
+  parseGtsText,
+  parseHoudiniGeo,
+  parseIrrmeshXml,
+  parseIvText,
+  parseMqoText,
+  parseMviewFile,
+  parsePlgText,
+  parsePskFile,
+  parseRawTriangles,
+  parseRwxText,
+  parseSmfText,
+  parseThreeJson,
+  parseTriFile,
+  parseX3dXml,
+  parseXpsAscii,
+} from './gameFormats';
 import { generateSphericalUvs } from './geometry';
 import { isRx3TexturesFile, readRx3Model, readRx3Textures } from './rx3';
 import { decodeImageFile, extractImageFromHtmlSource } from './textures';
 import type { MeshData, RgbaImage, Rx3ParsedModel, Rx3ParsedTextures } from './types';
 
+export const CUSTOM_GAME_EXTENSIONS = [
+  '.mview',
+  '.fmdl',
+  '.psk',
+  '.pskx',
+  '.dff',
+  '.rwx',
+  '.mqo',
+  '.babylon',
+  '.three',
+  '.json',
+  '.x3d',
+  '.irrmesh',
+  '.raw',
+  '.smf',
+  '.gts',
+  '.iv',
+  '.ascii',
+  '.tri',
+  '.geo',
+  '.plg',
+] as const;
+
 export const MODEL_EXTENSIONS = [
+  // Core FIFA & modern 3D formats
   '.rx3',
   '.glb',
   '.gltf',
+  '.vrm',
   '.obj',
   '.fbx',
   '.stl',
@@ -33,15 +81,26 @@ export const MODEL_EXTENSIONS = [
   '.dae',
   '.3ds',
   '.usdz',
+  '.usd',
+  '.usda',
+  '.usdc',
   '.3mf',
   '.amf',
   '.kmz',
   '.wrl',
   '.vrml',
   '.vtk',
+  '.vtp',
   '.lwo',
   '.md2',
   '.off',
+  '.vox',
+  '.pmd',
+  '.pmx',
+  // Game & specialty formats (.mview, .fmdl, .psk, .dff, .mqo, .babylon, .x3d, etc.)
+  ...CUSTOM_GAME_EXTENSIONS,
+  // Assimp WebAssembly engine formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, etc.)
+  ...ASSIMP_EXTENSIONS,
 ] as const;
 
 export const TEXTURE_EXTENSIONS = [
@@ -49,13 +108,37 @@ export const TEXTURE_EXTENSIONS = [
   '.jpg',
   '.jpeg',
   '.webp',
+  '.avif',
   '.dds',
+  '.ftex',
+  '.txd',
   '.tga',
   '.tif',
   '.tiff',
+  '.hdr',
+  '.exr',
   '.bmp',
   '.gif',
   '.svg',
+] as const;
+
+export const FORMAT_CATEGORY_SUMMARY = [
+  {
+    title: 'Modern & FIFA / Game Engines',
+    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .usd, .usda, .usdc, .psk, .pskx, .dff, .txd, .rwx',
+  },
+  {
+    title: 'Assimp WASM Studio & Classic Game Formats',
+    formats: '.x, .smd, .vta, .mdl, .md2, .md3, .md5mesh, .mdc, .iqm, .ms3d, .b3d, .ac, .ac3d, .acc, .ase, .ask, .cob, .scn, .dxf, .lwo, .lws, .lxo, .ndo, .nff, .enff, .ogex, .pk3, .prj, .q3d, .q3o, .q3s, .sib, .hmp, .bvh, .csm, .3d, .uc, .xgl, .zgl, .assbin, .mesh, .xml',
+  },
+  {
+    title: 'CAD, Voxel, Anime & Open 3D Formats',
+    formats: '.stl, .ply, .3ds, .3mf, .amf, .kmz, .wrl, .vrml, .x3d, .vtk, .vtp, .off, .vox, .pmd, .pmx, .mqo, .babylon, .three, .json, .irrmesh, .raw, .smf, .gts, .iv, .ascii, .tri, .geo, .plg',
+  },
+  {
+    title: 'Textures & Archives',
+    formats: '.zip, .png, .jpg, .webp, .avif, .dds, .ftex, .txd, .tga, .tif, .tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
+  },
 ] as const;
 
 export const ALL_ACCEPT_ATTR = [
@@ -328,33 +411,67 @@ function collectBufferGeometry(
   return collectThreeObjectMeshes(mesh, sourceName, sourceFormat, flipVFromOpenGL);
 }
 
-/** Build a LoadingManager that resolves companion .bin / texture URIs from an unpacked ZIP. */
+function cleanCompanionUri(rawUrl: string): string {
+  let decoded = rawUrl;
+  try {
+    decoded = decodeURIComponent(rawUrl);
+  } catch {
+    decoded = rawUrl;
+  }
+  return decoded
+    .replace(/\\/g, '/')
+    .replace(/^(\.?\/)+/, '')
+    .toLowerCase();
+}
+
+function findCompanionFile(companionMap: Map<string, File> | undefined, rawUrl: string): File | null {
+  if (!companionMap || companionMap.size === 0) return null;
+  const cleaned = cleanCompanionUri(rawUrl);
+  return companionMap.get(cleaned) ?? companionMap.get(baseNameOf(cleaned)) ?? null;
+}
+
+const TRANSPARENT_1X1_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+const NON_BROWSER_TEX_EXTS = new Set(['.tga', '.dds', '.ftex', '.txd', '.tif', '.tiff', '.hdr', '.exr']);
+
+/** Build a LoadingManager that resolves companion .bin / texture URIs from an unpacked ZIP or multi-file drop. */
 function makeCompanionManager(companionMap?: Map<string, File>): {
   manager: THREE.LoadingManager;
+  missingUris: string[];
+  deferredTexFiles: Map<string, File>;
   revokeAll: () => void;
 } {
   const manager = new THREE.LoadingManager();
   const blobUrls: string[] = [];
+  const missingUris: string[] = [];
+  const deferredTexFiles = new Map<string, File>();
 
-  if (companionMap && companionMap.size > 0) {
-    manager.setURLModifier((rawUrl: string) => {
-      if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
-      const cleaned = decodeURIComponent(rawUrl)
-        .replace(/\\/g, '/')
-        .replace(/^\.?\//, '')
-        .toLowerCase();
-      const hit = companionMap.get(cleaned) ?? companionMap.get(baseNameOf(cleaned));
-      if (hit) {
-        const blobUrl = URL.createObjectURL(hit);
-        blobUrls.push(blobUrl);
-        return blobUrl;
+  manager.setURLModifier((rawUrl: string) => {
+    if (rawUrl.startsWith('blob:') || rawUrl.startsWith('data:')) return rawUrl;
+    const hit = findCompanionFile(companionMap, rawUrl);
+    if (hit) {
+      // Non-browser image formats (.tga/.dds/.ftex/.txd/.tif/.hdr/.exr) are decoded via decodeImageFile()
+      if (NON_BROWSER_TEX_EXTS.has(getExtension(hit.name))) {
+        deferredTexFiles.set(rawUrl, hit);
+        return TRANSPARENT_1X1_PNG;
       }
-      return rawUrl;
-    });
-  }
+      const blobUrl = URL.createObjectURL(hit);
+      blobUrls.push(blobUrl);
+      return blobUrl;
+    }
+    // Blender/Assimp relative URIs like "//texture_0001.jpg" would otherwise trigger a broken network fetch
+    if (rawUrl.startsWith('//') || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
+      if (!missingUris.includes(rawUrl)) missingUris.push(rawUrl);
+      return TRANSPARENT_1X1_PNG;
+    }
+    return rawUrl;
+  });
 
   return {
     manager,
+    missingUris,
+    deferredTexFiles,
     revokeAll: () => {
       for (const u of blobUrls) URL.revokeObjectURL(u);
     },
@@ -399,8 +516,109 @@ export async function loadAnyModelFile(
     };
   }
 
-  // 2. GLB / GLTF (with full companion .bin + texture resolution for unpacked Sketchfab ZIPs!)
-  if (ext === '.glb' || ext === '.gltf') {
+async function parseGlbBufferToMesh(
+  glbBytes: ArrayBuffer,
+  sourceName: string,
+  formatLabel: string,
+  companionMap?: Map<string, File>,
+): Promise<MeshData> {
+  const { manager, missingUris, deferredTexFiles, revokeAll } = makeCompanionManager(companionMap);
+  try {
+    const loader = new GLTFLoader(manager);
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(glbBytes, '', (res) => resolve(res), (err) => reject(err));
+    });
+    const mesh = collectThreeObjectMeshes(gltf.scene, sourceName, formatLabel, false);
+
+    // Clear 1x1 placeholder textures injected for missing or deferred (.tga/.dds) URIs
+    if (missingUris.length > 0 || deferredTexFiles.size > 0) {
+      if (mesh.extractedColor && mesh.extractedColor.width === 1 && mesh.extractedColor.height === 1) {
+        mesh.extractedColor = null;
+      }
+      if (mesh.extractedNormal && mesh.extractedNormal.width === 1 && mesh.extractedNormal.height === 1) {
+        mesh.extractedNormal = null;
+      }
+    }
+
+    // Inspect GLB JSON chunk for external image URIs (e.g. Blender "//DROPLETS.tga" or "//texture_0001.jpg")
+    const bytes = new Uint8Array(glbBytes);
+    if (bytes.byteLength >= 20 && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) {
+      try {
+        const dv = new DataView(glbBytes);
+        const jsonLen = dv.getUint32(12, true);
+        const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLen))) as {
+          images?: Array<{ uri?: string; name?: string }>;
+          textures?: Array<{ source?: number }>;
+          materials?: Array<{
+            pbrMetallicRoughness?: { baseColorTexture?: { index?: number } };
+            normalTexture?: { index?: number };
+          }>;
+        };
+
+        for (const uri of missingUris) {
+          mesh.warnings.push(
+            `External texture "${uri}" referenced by "${sourceName}" was not included — drop it alongside the model or pack it in a .zip.`,
+          );
+        }
+
+        // Decode companion textures that browsers can't load via <img> (e.g. .tga, .dds, .ftex, .txd) or missed URIs
+        if (companionMap && companionMap.size > 0 && doc.images && doc.images.length > 0) {
+          const resolveImgIdx = async (texIdx?: number): Promise<RgbaImage | null> => {
+            if (texIdx === undefined) return null;
+            const srcIdx = doc.textures?.[texIdx]?.source;
+            if (srcIdx === undefined) return null;
+            const uri = doc.images?.[srcIdx]?.uri;
+            if (!uri) return null;
+            const hit = findCompanionFile(companionMap, uri);
+            if (!hit) return null;
+            try {
+              return await decodeImageFile(hit);
+            } catch {
+              return null;
+            }
+          };
+
+          for (const mat of doc.materials ?? []) {
+            if (!mesh.extractedColor) {
+              const cIdx = mat.pbrMetallicRoughness?.baseColorTexture?.index;
+              const img = await resolveImgIdx(cIdx);
+              if (img) mesh.extractedColor = img;
+            }
+            if (!mesh.extractedNormal) {
+              const nIdx = mat.normalTexture?.index;
+              const img = await resolveImgIdx(nIdx);
+              if (img) mesh.extractedNormal = img;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal JSON inspection error
+      }
+    }
+
+    return mesh;
+  } finally {
+    revokeAll();
+  }
+}
+
+async function loadViaAssimpWasm(
+  file: File,
+  formatLabel: string,
+  companionMap?: Map<string, File>,
+): Promise<{ mesh: MeshData; parsedRx3Model?: Rx3ParsedModel }> {
+  const glbBytes = await convertWithAssimpToGlb(file, companionMap);
+  const mesh = await parseGlbBufferToMesh(
+    glbBytes.slice().buffer as ArrayBuffer,
+    file.name,
+    formatLabel,
+    companionMap,
+  );
+  return { mesh };
+}
+
+  // 2. GLB / GLTF / VRM (with full companion .bin + texture resolution for unpacked Sketchfab ZIPs!)
+  if (ext === '.glb' || ext === '.gltf' || ext === '.vrm') {
     const { manager, revokeAll } = makeCompanionManager(companionMap);
     try {
       const loader = new GLTFLoader(manager);
@@ -420,7 +638,7 @@ export async function loadAnyModelFile(
       const mesh = collectThreeObjectMeshes(
         gltf.scene,
         file.name,
-        ext === '.glb' ? 'glTF Binary (.glb)' : 'glTF (.gltf)',
+        ext === '.vrm' ? 'VRM (.vrm)' : ext === '.glb' ? 'glTF Binary (.glb)' : 'glTF (.gltf)',
         false,
       );
       return { mesh };
@@ -454,7 +672,7 @@ export async function loadAnyModelFile(
     }
   }
 
-  // 4. FBX
+  // 4. FBX (with automatic Assimp WASM fallback for legacy/ASCII FBX!)
   if (ext === '.fbx') {
     const { manager, revokeAll } = makeCompanionManager(companionMap);
     try {
@@ -462,6 +680,8 @@ export async function loadAnyModelFile(
       const group = loader.parse(buf, '');
       const mesh = collectThreeObjectMeshes(group, file.name, 'Autodesk FBX (.fbx)', true);
       return { mesh };
+    } catch {
+      return loadViaAssimpWasm(file, 'Autodesk FBX (.fbx via Assimp)', companionMap);
     } finally {
       revokeAll();
     }
@@ -483,7 +703,7 @@ export async function loadAnyModelFile(
     return { mesh };
   }
 
-  // 7. Collada (.dae)
+  // 7. Collada (.dae) (with Assimp fallback)
   if (ext === '.dae') {
     const text = new TextDecoder().decode(buf);
     const { manager, revokeAll } = makeCompanionManager(companionMap);
@@ -492,12 +712,14 @@ export async function loadAnyModelFile(
       const dae = loader.parse(text, '');
       const mesh = collectThreeObjectMeshes(dae.scene, file.name, 'Collada (.dae)', true);
       return { mesh };
+    } catch {
+      return loadViaAssimpWasm(file, 'Collada (.dae via Assimp)', companionMap);
     } finally {
       revokeAll();
     }
   }
 
-  // 8. 3DS
+  // 8. 3DS (with Assimp fallback)
   if (ext === '.3ds') {
     const { manager, revokeAll } = makeCompanionManager(companionMap);
     try {
@@ -505,16 +727,18 @@ export async function loadAnyModelFile(
       const group = loader.parse(buf, '');
       const mesh = collectThreeObjectMeshes(group, file.name, '3D Studio (.3ds)', true);
       return { mesh };
+    } catch {
+      return loadViaAssimpWasm(file, '3D Studio (.3ds via Assimp)', companionMap);
     } finally {
       revokeAll();
     }
   }
 
-  // 9. USDZ (Apple / iOS / 3D Asset Package)
-  if (ext === '.usdz') {
+  // 9. USDZ / USD / USDA / USDC (Apple / Pixar Universal Scene Description)
+  if (ext === '.usdz' || ext === '.usd' || ext === '.usda' || ext === '.usdc') {
     const loader = new USDZLoader();
     const group = loader.parse(buf);
-    const mesh = collectThreeObjectMeshes(group, file.name, 'USDZ (.usdz)', false);
+    const mesh = collectThreeObjectMeshes(group, file.name, `USD (${ext})`, false);
     return { mesh };
   }
 
@@ -547,26 +771,30 @@ export async function loadAnyModelFile(
     const text = new TextDecoder().decode(buf);
     const loader = new VRMLLoader();
     const scene = loader.parse(text, '');
-    const mesh = collectThreeObjectMeshes(scene, file.name, 'VRML (.wrl)', true);
+    const mesh = collectThreeObjectMeshes(scene, file.name, `VRML (${ext})`, true);
     return { mesh };
   }
 
-  // 14. VTK (.vtk)
-  if (ext === '.vtk') {
+  // 14. VTK / VTP (.vtk / .vtp)
+  if (ext === '.vtk' || ext === '.vtp') {
     const loader = new VTKLoader();
     const geom = loader.parse(buf, '');
-    const mesh = collectBufferGeometry(geom, file.name, 'VTK (.vtk)', true);
+    const mesh = collectBufferGeometry(geom, file.name, `VTK (${ext})`, true);
     return { mesh };
   }
 
-  // 15. LightWave (.lwo)
+  // 15. LightWave (.lwo) (with Assimp fallback)
   if (ext === '.lwo') {
-    const loader = new LWOLoader();
-    const lwo = loader.parse(buf, '', file.name);
-    const group = new THREE.Group();
-    for (const m of lwo.meshes) group.add(m);
-    const mesh = collectThreeObjectMeshes(group, file.name, 'LightWave (.lwo)', true);
-    return { mesh };
+    try {
+      const loader = new LWOLoader();
+      const lwo = loader.parse(buf, '', file.name);
+      const group = new THREE.Group();
+      for (const m of lwo.meshes) group.add(m);
+      const mesh = collectThreeObjectMeshes(group, file.name, 'LightWave (.lwo)', true);
+      return { mesh };
+    } catch {
+      return loadViaAssimpWasm(file, 'LightWave (.lwo via Assimp)', companionMap);
+    }
   }
 
   // 16. MD2 (.md2)
@@ -585,8 +813,100 @@ export async function loadAnyModelFile(
     return { mesh };
   }
 
+  // 18. MagicaVoxel (.vox)
+  if (ext === '.vox') {
+    const loader = new VOXLoader();
+    const chunks = loader.parse(buf) as unknown[];
+    const group = new THREE.Group();
+    for (const chunk of chunks) {
+      const voxMesh = new VOXMesh(chunk as never);
+      group.add(voxMesh);
+    }
+    const mesh = collectThreeObjectMeshes(group, file.name, 'MagicaVoxel (.vox)', true);
+    return { mesh };
+  }
+
+  // 19. MikuMikuDance (.pmd / .pmx)
+  if (ext === '.pmd' || ext === '.pmx') {
+    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    const url = URL.createObjectURL(file);
+    try {
+      const loader = new MMDLoader(manager);
+      const skinned = await new Promise<THREE.SkinnedMesh>((resolve, reject) => {
+        loader.load(url, resolve, undefined, reject);
+      });
+      const mesh = collectThreeObjectMeshes(skinned, file.name, `MikuMikuDance (${ext})`, true);
+      return { mesh };
+    } finally {
+      URL.revokeObjectURL(url);
+      revokeAll();
+    }
+  }
+
+  // 20–39. Custom Game & Open 3D Engine Formats (.mview, .fmdl, .psk, .dff, .mqo, .babylon, .x3d, etc.)
+  const bytes = new Uint8Array(buf);
+  if (ext === '.mview') return { mesh: await parseMviewFile(bytes, file.name) };
+  if (ext === '.fmdl') return { mesh: parseFmdlFile(bytes, file.name) };
+  if (ext === '.psk' || ext === '.pskx') return { mesh: parsePskFile(bytes, file.name) };
+  if (ext === '.dff') {
+    // Auto-pair companion RenderWare Texture Dictionary (.txd) if dropped alongside or inside the same .zip
+    let txdFile: File | null = null;
+    if (companionMap && companionMap.size > 0) {
+      const stem = file.name.replace(/\.[^.]+$/, '').toLowerCase();
+      txdFile = companionMap.get(`${stem}.txd`) ?? null;
+      if (!txdFile) {
+        for (const [, cf] of companionMap) {
+          if (getExtension(cf.name) === '.txd') {
+            txdFile = cf;
+            break;
+          }
+        }
+      }
+    }
+    const txdBytes = txdFile ? new Uint8Array(await txdFile.arrayBuffer()) : undefined;
+    return { mesh: parseDffFile(bytes, file.name, txdBytes, txdFile?.name) };
+  }
+  if (ext === '.tri') return { mesh: parseTriFile(bytes, file.name) };
+  if (ext === '.rwx') return { mesh: parseRwxText(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.mqo') return { mesh: parseMqoText(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.babylon') return { mesh: parseBabylonJson(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.three' || ext === '.json') {
+    const txt = new TextDecoder().decode(buf);
+    try {
+      return { mesh: parseThreeJson(txt, file.name) };
+    } catch {
+      return { mesh: parseBabylonJson(txt, file.name) };
+    }
+  }
+  if (ext === '.x3d') return { mesh: parseX3dXml(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.irrmesh') return { mesh: parseIrrmeshXml(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.raw') return { mesh: parseRawTriangles(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.smf') return { mesh: parseSmfText(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.gts') return { mesh: parseGtsText(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.iv') return { mesh: parseIvText(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.ascii') return { mesh: parseXpsAscii(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.geo') return { mesh: parseHoudiniGeo(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.plg') return { mesh: parsePlgText(new TextDecoder().decode(buf), file.name) };
+
+  // 40–80+. Assimp WebAssembly C++ Engine Formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, .ac, .ase, .cob, .lxo, .ogex, .sib, etc.)
+  if ((ASSIMP_EXTENSIONS as readonly string[]).includes(ext)) {
+    const prettyName =
+      ext === '.blend'
+        ? 'Blender (.blend)'
+        : ext === '.x'
+          ? 'DirectX (.x)'
+          : ext === '.smd'
+            ? 'Valve Source (.smd)'
+            : ext === '.dxf'
+              ? 'AutoCAD DXF (.dxf)'
+              : ext === '.md5mesh'
+                ? 'id Tech 4 (.md5mesh)'
+                : `Assimp 3D (${ext})`;
+    return loadViaAssimpWasm(file, prettyName, companionMap);
+  }
+
   throw new Error(
-    `Unsupported 3D model extension "${ext}". Supported: ${MODEL_EXTENSIONS.join(', ')} (or .zip archives containing them)`,
+    `Unsupported 3D model extension "${ext}". Supported: ${MODEL_EXTENSIONS.length}+ 3D formats (or .zip archives containing them)`,
   );
 }
 
@@ -642,11 +962,34 @@ function isDiffuseName(name: string): boolean {
   );
 }
 
-// Prefer richer model formats if a ZIP contains multiple models (e.g. both .glb and .obj)
+// Prefer richer model formats if a ZIP contains multiple models (and keep generic .json/.xml last so metadata never beats a real model)
 function modelPriority(ext: string): number {
-  const order = ['.glb', '.gltf', '.rx3', '.fbx', '.obj', '.dae', '.usdz', '.3ds', '.3mf', '.ply', '.stl'];
+  const order = [
+    '.glb',
+    '.gltf',
+    '.rx3',
+    '.fmdl',
+    '.mview',
+    '.blend',
+    '.fbx',
+    '.obj',
+    '.dae',
+    '.usdz',
+    '.usd',
+    '.psk',
+    '.pskx',
+    '.dff',
+    '.3ds',
+    '.x',
+    '.smd',
+    '.3mf',
+    '.ply',
+    '.stl',
+  ];
   const idx = order.indexOf(ext);
-  return idx >= 0 ? idx : 99;
+  if (idx >= 0) return idx;
+  if (ext === '.json' || ext === '.xml') return 999;
+  return 99;
 }
 
 /** Smartly unpack .zip archives and sort dropped files into model, RX3 texture archive, color texture, normal map, and MTL. */
@@ -697,9 +1040,16 @@ export async function classifyDroppedFiles(rawFiles: File[]): Promise<Classified
     res.modelFile = modelCandidates[0];
   }
 
+  // If a RenderWare .dff is paired with a .txd, let parseDffFile extract both color & normal from the .txd via companionMap
+  const modelExt = res.modelFile ? getExtension(res.modelFile.name) : '';
+  const filteredTextureCandidates =
+    modelExt === '.dff'
+      ? textureCandidates.filter((tf) => getExtension(tf.name) !== '.txd')
+      : textureCandidates;
+
   // Classify image textures by filename heuristics
   const remaining: File[] = [];
-  for (const tf of textureCandidates) {
+  for (const tf of filteredTextureCandidates) {
     if (!res.normalFile && isNormalName(tf.name)) {
       res.normalFile = tf;
     } else if (!res.colorFile && isDiffuseName(tf.name)) {

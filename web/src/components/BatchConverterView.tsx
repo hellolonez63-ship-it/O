@@ -402,7 +402,7 @@ export const BatchConverterView: React.FC = () => {
             ) : (
               <Plus className="w-4 h-4 text-pitch-400" />
             )}
-            <span>Add .ZIP packs, 3D models (18 formats), or 2D ball textures</span>
+            <span>Add .ZIP packs, 3D models (85+ formats incl. .blend/.fmdl/.mview), or textures</span>
           </button>
           <input
             ref={fileInputRef}

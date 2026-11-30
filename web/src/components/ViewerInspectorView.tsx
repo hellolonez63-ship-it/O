@@ -283,7 +283,7 @@ export const ViewerInspectorView: React.FC<ViewerInspectorViewProps> = ({
           colorTexture={colorImg}
           normalTexture={normalImg}
           onDropFiles={handleFiles}
-          emptyHint="Drop any .zip archive, .rx3 (+ _textures.rx3), .glb, .obj, .fbx, .usdz, .3mf, .stl, .ply, .dae, .3ds, or more to inspect in 3D"
+          emptyHint="Drop any .zip archive, .rx3, .blend, .fmdl (+ .ftex), .mview, .glb, .obj, .fbx, .psk, .dff, .x, .smd, or 85+ 3D formats to inspect"
           topLeftSlot={
             mesh ? (
               <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-surface-1/85 backdrop-blur-md border border-white/10 text-xs">
