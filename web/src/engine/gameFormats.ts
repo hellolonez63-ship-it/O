@@ -77,7 +77,10 @@ interface MviewMeshEntry {
 interface MviewMaterialEntry {
   name?: string;
   albedoTex?: string;
+  diffuseTex?: string;
   normalTex?: string;
+  albedo?: { tex?: string };
+  normal?: { tex?: string };
 }
 
 export async function parseMviewFile(bytes: Uint8Array, sourceName: string): Promise<MeshData> {
@@ -192,8 +195,17 @@ export async function parseMviewFile(bytes: Uint8Array, sourceName: string): Pro
     if (!texName) return null;
     const entry = files.get(texName);
     if (!entry) return null;
+    const low = texName.toLowerCase();
+    const mime =
+      entry.type && entry.type.startsWith('image/')
+        ? entry.type
+        : low.endsWith('.jpg') || low.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : low.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/png';
     try {
-      const blob = new Blob([entry.data.slice().buffer as ArrayBuffer]);
+      const blob = new Blob([entry.data.slice().buffer as ArrayBuffer], { type: mime });
       return await decodeBrowserImageBlob(blob, texName);
     } catch {
       return null;
@@ -201,16 +213,21 @@ export async function parseMviewFile(bytes: Uint8Array, sourceName: string): Pro
   };
 
   for (const mat of scene.materials ?? []) {
-    if (!extractedColor && mat.albedoTex) extractedColor = await decodeMviewTex(mat.albedoTex);
-    if (!extractedNormal && mat.normalTex) extractedNormal = await decodeMviewTex(mat.normalTex);
+    const alb = mat.albedoTex || mat.albedo?.tex || mat.diffuseTex;
+    const nrm = mat.normalTex || mat.normal?.tex;
+    if (!extractedColor && alb) extractedColor = await decodeMviewTex(alb);
+    if (!extractedNormal && nrm) extractedNormal = await decodeMviewTex(nrm);
   }
   // Fallback: pick any jpg/png inside the archive if material fields used custom names
-  if (!extractedColor) {
-    for (const [fname, entry] of files) {
+  if (!extractedColor || !extractedNormal) {
+    for (const [fname] of files) {
       const low = fname.toLowerCase();
-      if (/\.(png|jpe?g|webp)$/.test(low) && !low.includes('sky') && !low.includes('normal') && !low.includes('nrm')) {
+      if (!/\.(png|jpe?g|webp)$/.test(low) || low.includes('sky')) continue;
+      const isNorm = low.includes('normal') || low.includes('nrm') || low.includes('_nm');
+      if (isNorm && !extractedNormal) {
+        extractedNormal = await decodeMviewTex(fname);
+      } else if (!isNorm && !extractedColor) {
         extractedColor = await decodeMviewTex(fname);
-        if (extractedColor) break;
       }
     }
   }

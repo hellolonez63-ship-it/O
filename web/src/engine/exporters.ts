@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { computeSmoothNormals } from './geometry';
+import { computeSmoothNormals, computeTangents } from './geometry';
 import { rgbaToPngBlob } from './textures';
 import type { MeshData, RgbaImage } from './types';
 
@@ -12,6 +12,7 @@ function rgbaToCanvasTexture(img: RgbaImage, isColor: boolean): THREE.CanvasText
   const ctx = canvas.getContext('2d')!;
   ctx.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.name = img.name || (isColor ? 'albedo' : 'normal');
   tex.flipY = false;
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -49,6 +50,33 @@ export async function exportMeshToGlb(
   geom.setAttribute('position', new THREE.BufferAttribute(posF32, 3));
   geom.setAttribute('normal', new THREE.BufferAttribute(nrmF32, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvF32, 2));
+  if (normalImg) {
+    const tangs =
+      mesh.tangents && mesh.tangents.length === n * 3
+        ? mesh.tangents
+        : computeTangents(mesh.positions, mesh.uvs, norms, mesh.indices);
+    const tan4 = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      let tx = tangs[i * 3];
+      let ty = tangs[i * 3 + 1];
+      let tz = tangs[i * 3 + 2];
+      const len = Math.hypot(tx, ty, tz);
+      if (len > 1e-6) {
+        tx /= len;
+        ty /= len;
+        tz /= len;
+      } else {
+        tx = 1;
+        ty = 0;
+        tz = 0;
+      }
+      tan4[i * 4] = tx;
+      tan4[i * 4 + 1] = ty;
+      tan4[i * 4 + 2] = tz;
+      tan4[i * 4 + 3] = 1.0;
+    }
+    geom.setAttribute('tangent', new THREE.BufferAttribute(tan4, 4));
+  }
   geom.setIndex(new THREE.BufferAttribute(new Uint32Array(mesh.indices), 1));
 
   const mapTex = colorImg ? rgbaToCanvasTexture(colorImg, true) : null;
