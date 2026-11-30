@@ -396,10 +396,14 @@ export async function parseLazFile(bytes: Uint8Array, sourceName: string): Promi
     const maxRead = Math.min(total, 150000);
     const positions = new Float64Array(maxRead * 3);
     const colors = hasRgb ? new Uint8Array(maxRead * 3) : undefined;
-    const dv = new DataView(lp.HEAPU8.buffer);
+    let dv = new DataView(lp.HEAPU8.buffer);
 
     for (let i = 0; i < maxRead; i++) {
       laszip.getPoint(ptPtr);
+      // Emscripten ALLOW_MEMORY_GROWTH can detach HEAPU8.buffer during getPoint()
+      if (dv.buffer !== lp.HEAPU8.buffer) {
+        dv = new DataView(lp.HEAPU8.buffer);
+      }
       const x = dv.getInt32(ptPtr, true) * hdr.scaleX + hdr.offsetX;
       const y = dv.getInt32(ptPtr + 4, true) * hdr.scaleY + hdr.offsetY;
       const z = dv.getInt32(ptPtr + 8, true) * hdr.scaleZ + hdr.offsetZ;
@@ -451,10 +455,9 @@ export async function parseXyzFile(text: string, sourceName: string): Promise<Me
   let colors: Uint8Array | undefined;
 
   try {
-    const geom = await new Promise<import('three').BufferGeometry>((resolve) => {
-      loader.parse(text, (g) => resolve(g));
-    });
-    const posAttr = geom.getAttribute('position');
+    // Three.js r170 XYZLoader.parse(text) returns BufferGeometry synchronously (despite stale @types/three signature)
+    const geom = (loader.parse as unknown as (t: string) => import('three').BufferGeometry)(text);
+    const posAttr = geom?.getAttribute?.('position');
     if (posAttr && posAttr.count >= 3) {
       positions = new Float64Array(posAttr.count * 3);
       const colAttr = geom.getAttribute('color');

@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import * as pako from 'pako';
 import * as THREE from 'three';
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { AMFLoader } from 'three/examples/jsm/loaders/AMFLoader.js';
@@ -139,6 +140,8 @@ export const TEXTURE_EXTENSIONS = [
   '.webp',
   '.avif',
   '.dds',
+  '.ktx',
+  '.ktx2',
   '.ftex',
   '.txd',
   '.tga',
@@ -166,7 +169,7 @@ export const FORMAT_CATEGORY_SUMMARY = [
   },
   {
     title: 'Game Archives & Textures (Auto-Unpack)',
-    formats: '.zip, .big (EA FIFA), .gma (GMod), .cpk & .afs (CRI/PES), .png, .jpg, .webp, .avif, .dds, .ftex, .txd, .tga, .tif/.tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
+    formats: '.zip, .big (EA FIFA), .gma (GMod), .cpk & .afs (CRI/PES), .png, .jpg, .webp, .avif, .dds, .ktx, .ktx2, .ftex, .txd, .tga, .tif/.tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
   },
 ] as const;
 
@@ -803,8 +806,34 @@ async function loadViaAssimpWasm(
 
   // 9. USDZ / USD / USDA / USDC (Apple / Pixar Universal Scene Description)
   if (ext === '.usdz' || ext === '.usd' || ext === '.usda' || ext === '.usdc') {
+    const bytes = new Uint8Array(buf);
+    // Detect binary Pixar Crate ("PXR-USDC") — Three.js USDZLoader only supports ASCII USDA
+    if (
+      bytes.byteLength >= 8 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x58 &&
+      bytes[2] === 0x52 &&
+      bytes[3] === 0x2d &&
+      bytes[4] === 0x55 &&
+      bytes[5] === 0x53 &&
+      bytes[6] === 0x44 &&
+      bytes[7] === 0x43
+    ) {
+      throw new Error(
+        `Binary Pixar Crate "${file.name}" (.usdc / binary .usd) is not supported by Three.js USDZLoader — export as ASCII .usda, .usdz (with USDA), or .glb.`,
+      );
+    }
     const loader = new USDZLoader();
-    const group = loader.parse(buf);
+    let parseBuf = buf;
+    // USDZLoader.parse() always expects a ZIP container; wrap standalone ASCII .usda/.usd in an in-memory ZIP
+    const isZip = bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+    if (!isZip) {
+      const zip = new JSZip();
+      const entryName = ext === '.usda' ? file.name : `${file.name.replace(/\.[^.]+$/, '')}.usda`;
+      zip.file(entryName, bytes);
+      parseBuf = await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+    }
+    const group = loader.parse(parseBuf);
     const mesh = collectThreeObjectMeshes(group, file.name, `USD (${ext})`, false);
     return { mesh };
   }
@@ -842,10 +871,17 @@ async function loadViaAssimpWasm(
     return { mesh };
   }
 
-  // 14. VTK / VTP (.vtk / .vtp)
+  // 14. VTK / VTP (.vtk / .vtp) — pad tiny files <250B because Three.js VTKLoader slices (0, 250) unconditionally
   if (ext === '.vtk' || ext === '.vtp') {
     const loader = new VTKLoader();
-    const geom = loader.parse(buf, '');
+    let vtkBuf = buf;
+    if (buf.byteLength < 256) {
+      const padded = new Uint8Array(256);
+      padded.fill(0x20);
+      padded.set(new Uint8Array(buf), 0);
+      vtkBuf = padded.buffer;
+    }
+    const geom = loader.parse(vtkBuf, '');
     const mesh = collectBufferGeometry(geom, file.name, `VTK (${ext})`, true);
     return { mesh };
   }
@@ -1016,6 +1052,19 @@ async function loadViaAssimpWasm(
 
   // 60–100+. Assimp WebAssembly C++ Engine Formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, .ac, .ase, .cob, .lxo, .ogex, .sib, etc.)
   if ((ASSIMP_EXTENSIONS as readonly string[]).includes(ext)) {
+    // .zgl is gzip/zlib-compressed .xgl; inflate to .xgl so Assimp WASM imports it reliably
+    if (ext === '.zgl') {
+      const bytes = new Uint8Array(buf);
+      if (bytes.byteLength > 2 && ((bytes[0] === 0x1f && bytes[1] === 0x8b) || bytes[0] === 0x78)) {
+        try {
+          const inflated = pako.inflate(bytes);
+          const xglFile = new File([inflated], file.name.replace(/\.zgl$/i, '.xgl'));
+          return await loadViaAssimpWasm(xglFile, 'Assimp 3D (.zgl)', companionMap);
+        } catch {
+          // Fall through to Assimp direct
+        }
+      }
+    }
     const prettyName =
       ext === '.blend'
         ? 'Blender (.blend)'
