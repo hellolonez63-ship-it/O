@@ -1,7 +1,9 @@
+import * as pako from 'pako';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
-import { decodeDds, decodeTga } from './dds';
+import { decodeAstc, decodeNut, decodePvr, decodeSgi, decodeTpl, decodeVtf } from './consoleTextures';
+import { decodeDds, decodeDxt1, decodeDxt3, decodeDxt5, decodeTga } from './dds';
 import { parseFtexFile, parseTxdFile } from './gameFormats';
 import type { RgbaImage } from './types';
 
@@ -320,11 +322,160 @@ export function generateMipChain(img: RgbaImage): RgbaImage[] {
   return levels;
 }
 
-/** Decode any uploaded image file (PNG, JPG, WebP, BMP, GIF, SVG, AVIF, DDS, TGA, TIFF, FTEX, HDR, EXR) into RgbaImage. */
+function decodeKtx1(bytes: Uint8Array, sourceName: string): RgbaImage {
+  if (bytes.byteLength < 68) throw new Error(`"${sourceName}" is too small for KTX1`);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const le = dv.getUint32(12, true) === 0x04030201;
+  const glFormat = dv.getUint32(28, le);
+  const glInternal = dv.getUint32(32, le);
+  const width = dv.getUint32(36, le);
+  const height = Math.max(1, dv.getUint32(40, le));
+  const kvBytes = dv.getUint32(60, le);
+  const imgOff = 64 + kvBytes;
+  if (imgOff + 4 > bytes.byteLength) throw new Error(`Truncated KTX1 "${sourceName}"`);
+  const imgSize = dv.getUint32(imgOff, le);
+  const payload = bytes.subarray(imgOff + 4, Math.min(bytes.byteLength, imgOff + 4 + imgSize));
+
+  let rgba: Uint8ClampedArray;
+  let fmtLabel = 'RGBA8';
+  if (glInternal === 0x83f0 || glInternal === 0x83f1 || glInternal === 0x8c4c || glInternal === 0x8c4d) {
+    rgba = decodeDxt1(payload, width, height);
+    fmtLabel = 'DXT1';
+  } else if (glInternal === 0x83f2 || glInternal === 0x8c4e) {
+    rgba = decodeDxt3(payload, width, height);
+    fmtLabel = 'DXT3';
+  } else if (glInternal === 0x83f3 || glInternal === 0x8c4f) {
+    rgba = decodeDxt5(payload, width, height);
+    fmtLabel = 'DXT5';
+  } else if (glFormat === 0x1907 || glInternal === 0x8051) {
+    rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = payload[i * 3] ?? 0;
+      rgba[i * 4 + 1] = payload[i * 3 + 1] ?? 0;
+      rgba[i * 4 + 2] = payload[i * 3 + 2] ?? 0;
+      rgba[i * 4 + 3] = 255;
+    }
+    fmtLabel = 'RGB8';
+  } else {
+    rgba = new Uint8ClampedArray(width * height * 4);
+    rgba.set(payload.subarray(0, rgba.length));
+  }
+  return { width, height, data: rgba, name: sourceName, sourceFormat: `KTX1 (${fmtLabel})` };
+}
+
+function decodeKtx2(bytes: Uint8Array, sourceName: string): RgbaImage {
+  if (bytes.byteLength < 104) throw new Error(`"${sourceName}" is too small for KTX2`);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const vkFormat = dv.getUint32(12, true);
+  const width = dv.getUint32(20, true);
+  const height = Math.max(1, dv.getUint32(24, true));
+  const supercomp = dv.getUint32(44, true); // 0=none, 1=BasisLZ, 2=Zstd, 3=Zlib
+  if (vkFormat === 0 || supercomp === 1 || supercomp === 2) {
+    throw new Error(
+      `KTX2 "${sourceName}" uses Basis Universal / Zstd supercompression — transcode to PNG or DDS before importing.`,
+    );
+  }
+  const lvl0Off = Number(dv.getBigUint64(80, true));
+  const lvl0Len = Number(dv.getBigUint64(88, true));
+  let payload: Uint8Array = bytes.subarray(lvl0Off, Math.min(bytes.byteLength, lvl0Off + lvl0Len));
+  if (supercomp === 3) {
+    payload = pako.inflate(payload);
+  }
+
+  let rgba: Uint8ClampedArray;
+  let fmtLabel = 'RGBA8';
+  if (vkFormat >= 131 && vkFormat <= 134) {
+    rgba = decodeDxt1(payload, width, height);
+    fmtLabel = 'BC1/DXT1';
+  } else if (vkFormat === 135 || vkFormat === 136) {
+    rgba = decodeDxt3(payload, width, height);
+    fmtLabel = 'BC2/DXT3';
+  } else if (vkFormat === 137 || vkFormat === 138) {
+    rgba = decodeDxt5(payload, width, height);
+    fmtLabel = 'BC3/DXT5';
+  } else if (vkFormat === 44 || vkFormat === 50) {
+    rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = payload[i * 4 + 2] ?? 0;
+      rgba[i * 4 + 1] = payload[i * 4 + 1] ?? 0;
+      rgba[i * 4 + 2] = payload[i * 4] ?? 0;
+      rgba[i * 4 + 3] = payload[i * 4 + 3] ?? 255;
+    }
+    fmtLabel = 'BGRA8';
+  } else if (vkFormat === 23 || vkFormat === 29) {
+    rgba = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = payload[i * 3] ?? 0;
+      rgba[i * 4 + 1] = payload[i * 3 + 1] ?? 0;
+      rgba[i * 4 + 2] = payload[i * 3 + 2] ?? 0;
+      rgba[i * 4 + 3] = 255;
+    }
+    fmtLabel = 'RGB8';
+  } else {
+    rgba = new Uint8ClampedArray(width * height * 4);
+    rgba.set(payload.subarray(0, rgba.length));
+  }
+  return { width, height, data: rgba, name: sourceName, sourceFormat: `KTX2 (${fmtLabel})` };
+}
+
+/** Decode any uploaded image file (PNG, JPG, WebP, BMP, GIF, SVG, AVIF, DDS, KTX, KTX2, TGA, TIFF, FTEX, TXD, HDR, EXR) into RgbaImage. */
 export async function decodeImageFile(file: File): Promise<RgbaImage> {
   const lower = file.name.toLowerCase();
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
+
+  // Pro & Console Texture Decoders (.vtf, .tpl, .pvr, .astc, .sgi/.rgb, .nut)
+  if (
+    lower.endsWith('.vtf') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x56 && bytes[1] === 0x54 && bytes[2] === 0x46 && bytes[3] === 0x00)
+  ) {
+    return decodeVtf(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.tpl') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x00 && bytes[1] === 0x20 && bytes[2] === 0xaf && bytes[3] === 0x30)
+  ) {
+    return decodeTpl(bytes, file.name);
+  }
+  if (lower.endsWith('.pvr')) {
+    return decodePvr(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.astc') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x13 && bytes[1] === 0xab && bytes[2] === 0xa1 && bytes[3] === 0x5c)
+  ) {
+    return decodeAstc(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.sgi') ||
+    lower.endsWith('.rgb') ||
+    (bytes.byteLength >= 512 && bytes[0] === 0x01 && bytes[1] === 0xda && (bytes[2] === 0 || bytes[2] === 1))
+  ) {
+    return decodeSgi(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.nut') ||
+    (bytes.byteLength >= 4 &&
+      bytes[0] === 0x4e &&
+      bytes[1] === 0x54 &&
+      (bytes[2] === 0x50 || bytes[2] === 0x57))
+  ) {
+    return decodeNut(bytes, file.name);
+  }
+
+  // Check Khronos KTX1 / KTX2 magic or extension
+  if (
+    lower.endsWith('.ktx') ||
+    (bytes.byteLength >= 12 && bytes[0] === 0xab && bytes[1] === 0x4b && bytes[2] === 0x54 && bytes[3] === 0x58 && bytes[5] === 0x31)
+  ) {
+    return decodeKtx1(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.ktx2') ||
+    (bytes.byteLength >= 12 && bytes[0] === 0xab && bytes[1] === 0x4b && bytes[2] === 0x54 && bytes[3] === 0x58 && bytes[5] === 0x32)
+  ) {
+    return decodeKtx2(bytes, file.name);
+  }
 
   // Check RenderWare Texture Dictionary (.txd, chunk 0x0016)
   if (
