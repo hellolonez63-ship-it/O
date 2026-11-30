@@ -495,7 +495,7 @@ export const ConverterView: React.FC<ConverterViewProps> = ({
                   Drop .ZIP archive, 3D model, or textures
                 </p>
                 <p className="text-[11px] text-slate-400 font-mono truncate mt-0.5">
-                  .zip .blend .fmdl .mview .glb .fbx .obj .psk .dff .x .smd .usdz .rx3 + 70 more
+                  .zip .big .cpk .gma .blend .nif .step .fmdl .mview .las .bmd .rx3 + 115 more
                 </p>
               </div>
             </button>
