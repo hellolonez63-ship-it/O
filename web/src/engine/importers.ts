@@ -21,6 +21,19 @@ import { VTKLoader } from 'three/examples/jsm/loaders/VTKLoader.js';
 
 import { ASSIMP_EXTENSIONS, convertWithAssimpToGlb } from './assimpBridge';
 import {
+  BOSS_GAME_EXTENSIONS,
+  isSourceEngineMdl,
+  parseBmdFile,
+  parseBspFile,
+  parseGr2File,
+  parseMdl0OrBrresFile,
+  parseNifFile,
+  parseNsbmdFile,
+  parseSourceVvdVtx,
+} from './bossFormats';
+import { CAD_EXTENSIONS, parseCadFile } from './cadBridge';
+import { extractGameArchive, GAME_ARCHIVE_EXTENSIONS } from './gameArchives';
+import {
   parseBabylonJson,
   parseDffFile,
   parseFmdlFile,
@@ -41,6 +54,14 @@ import {
   parseXpsAscii,
 } from './gameFormats';
 import { generateSphericalUvs } from './geometry';
+import {
+  parseLasFile,
+  parseLazFile,
+  parsePcdFile,
+  parsePtsText,
+  parseXyzFile,
+  POINT_CLOUD_EXTENSIONS,
+} from './pointClouds';
 import { isRx3TexturesFile, readRx3Model, readRx3Textures } from './rx3';
 import { decodeImageFile, extractImageFromHtmlSource } from './textures';
 import type { MeshData, RgbaImage, Rx3ParsedModel, Rx3ParsedTextures } from './types';
@@ -99,9 +120,17 @@ export const MODEL_EXTENSIONS = [
   '.pmx',
   // Game & specialty formats (.mview, .fmdl, .psk, .dff, .mqo, .babylon, .x3d, etc.)
   ...CUSTOM_GAME_EXTENSIONS,
+  // Boss-level game modding formats (.nif, .bsp, .vvd, .vtx, .gr2, .brres, .mdl0, .bmd, .bdl, .nsbmd)
+  ...BOSS_GAME_EXTENSIONS,
+  // Industrial CAD via OpenCASCADE WASM (.step, .stp, .iges, .igs, .brep)
+  ...CAD_EXTENSIONS,
+  // LiDAR & 3D Scan Point Clouds (.las, .laz, .pcd, .xyz, .pts)
+  ...POINT_CLOUD_EXTENSIONS,
   // Assimp WebAssembly engine formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, etc.)
   ...ASSIMP_EXTENSIONS,
 ] as const;
+
+export const ARCHIVE_EXTENSIONS = ['.zip', ...GAME_ARCHIVE_EXTENSIONS] as const;
 
 export const TEXTURE_EXTENSIONS = [
   '.png',
@@ -124,25 +153,25 @@ export const TEXTURE_EXTENSIONS = [
 
 export const FORMAT_CATEGORY_SUMMARY = [
   {
-    title: 'Modern & FIFA / Game Engines',
-    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .usd, .usda, .usdc, .psk, .pskx, .dff, .txd, .rwx',
+    title: 'Modern & Boss-Level Game Engines',
+    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .nif, .bsp, .mdl/.vvd/.vtx, .gr2, .brres, .mdl0, .bmd, .bdl, .nsbmd, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .psk, .pskx, .dff, .txd, .rwx',
   },
   {
-    title: 'Assimp WASM Studio & Classic Game Formats',
-    formats: '.x, .smd, .vta, .mdl, .md2, .md3, .md5mesh, .mdc, .iqm, .ms3d, .b3d, .ac, .ac3d, .acc, .ase, .ask, .cob, .scn, .dxf, .lwo, .lws, .lxo, .ndo, .nff, .enff, .ogex, .pk3, .prj, .q3d, .q3o, .q3s, .sib, .hmp, .bvh, .csm, .3d, .uc, .xgl, .zgl, .assbin, .mesh, .xml',
+    title: 'CAD (OpenCASCADE WASM) & LiDAR Scans',
+    formats: '.step, .stp, .iges, .igs, .brep, .las, .laz, .pcd, .xyz, .pts, .stl, .ply, .3mf, .amf, .vtk, .vtp, .off, .dxf',
   },
   {
-    title: 'CAD, Voxel, Anime & Open 3D Formats',
-    formats: '.stl, .ply, .3ds, .3mf, .amf, .kmz, .wrl, .vrml, .x3d, .vtk, .vtp, .off, .vox, .pmd, .pmx, .mqo, .babylon, .three, .json, .irrmesh, .raw, .smf, .gts, .iv, .ascii, .tri, .geo, .plg',
+    title: 'Assimp WASM & Classic 3D Formats',
+    formats: '.3ds, .ase, .ask, .wrl, .vrml, .x, .smd, .vta, .md2, .md3, .md5mesh, .mdc, .iqm, .ms3d, .b3d, .ac, .ac3d, .cob, .scn, .lwo, .lws, .lxo, .ndo, .nff, .ogex, .pk3, .q3o, .sib, .vox, .pmd, .pmx, .mqo, .babylon, .x3d, .irrmesh, .raw, .smf, .gts, .iv, .ascii, .tri, .geo, .plg',
   },
   {
-    title: 'Textures & Archives',
-    formats: '.zip, .png, .jpg, .webp, .avif, .dds, .ftex, .txd, .tga, .tif, .tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
+    title: 'Game Archives & Textures (Auto-Unpack)',
+    formats: '.zip, .big (EA FIFA), .gma (GMod), .cpk & .afs (CRI/PES), .png, .jpg, .webp, .avif, .dds, .ftex, .txd, .tga, .tif/.tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
   },
 ] as const;
 
 export const ALL_ACCEPT_ATTR = [
-  '.zip',
+  ...ARCHIVE_EXTENSIONS,
   ...MODEL_EXTENSIONS,
   '.mtl',
   '.bin',
@@ -208,8 +237,8 @@ export async function expandDroppedFiles(
           registerCompanion(relPath, extractedFile);
           extracted.push(extractedFile);
         }
-        // Recursively handle nested zips (1 level)
-        if (extracted.some((ef) => getExtension(ef.name) === '.zip') && depth < 1) {
+        // Recursively handle nested zips / game archives (1 level)
+        if (extracted.some((ef) => (ARCHIVE_EXTENSIONS as readonly string[]).includes(getExtension(ef.name))) && depth < 1) {
           const nested = await expandDroppedFiles(extracted, depth + 1);
           outFiles.push(...nested.files);
           for (const [k, v] of nested.companionMap) registerCompanion(k, v);
@@ -220,6 +249,33 @@ export async function expandDroppedFiles(
       } catch (err) {
         throw new Error(
           `Could not open ZIP "${f.name}": ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    } else if ((GAME_ARCHIVE_EXTENSIONS as readonly string[]).includes(ext) && depth < 2) {
+      try {
+        const archiveBytes = new Uint8Array(await f.arrayBuffer());
+        const entries = extractGameArchive(archiveBytes, f.name);
+        unpackedZips.push(f.name);
+        const extracted: File[] = [];
+        for (const entry of entries) {
+          const relPath = entry.path.replace(/\\/g, '/');
+          const bname = baseNameOf(relPath);
+          if (!bname) continue;
+          const extractedFile = new File([entry.data.slice().buffer as ArrayBuffer], bname);
+          registerCompanion(relPath, extractedFile);
+          extracted.push(extractedFile);
+        }
+        if (extracted.some((ef) => (ARCHIVE_EXTENSIONS as readonly string[]).includes(getExtension(ef.name))) && depth < 1) {
+          const nested = await expandDroppedFiles(extracted, depth + 1);
+          outFiles.push(...nested.files);
+          for (const [k, v] of nested.companionMap) registerCompanion(k, v);
+          unpackedZips.push(...nested.unpackedZips);
+        } else {
+          outFiles.push(...extracted);
+        }
+      } catch (err) {
+        throw new Error(
+          `Could not unpack archive "${f.name}": ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     } else {
@@ -719,13 +775,24 @@ async function loadViaAssimpWasm(
     }
   }
 
-  // 8. 3DS (with Assimp fallback)
+  // 8. 3DS (hardened multi-mesh / multi-material + companion texture & Assimp fallback)
   if (ext === '.3ds') {
-    const { manager, revokeAll } = makeCompanionManager(companionMap);
+    const { manager, deferredTexFiles, revokeAll } = makeCompanionManager(companionMap);
     try {
       const loader = new TDSLoader(manager);
       const group = loader.parse(buf, '');
       const mesh = collectThreeObjectMeshes(group, file.name, '3D Studio (.3ds)', true);
+      // Decode deferred non-browser companion textures (e.g. .tga/.dds referenced by 3DS materials)
+      if (!mesh.extractedColor && deferredTexFiles.size > 0) {
+        for (const [, texFile] of deferredTexFiles) {
+          try {
+            const decoded = await decodeImageFile(texFile);
+            if (!mesh.extractedColor) mesh.extractedColor = decoded;
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
       return { mesh };
     } catch {
       return loadViaAssimpWasm(file, '3D Studio (.3ds via Assimp)', companionMap);
@@ -888,7 +955,66 @@ async function loadViaAssimpWasm(
   if (ext === '.geo') return { mesh: parseHoudiniGeo(new TextDecoder().decode(buf), file.name) };
   if (ext === '.plg') return { mesh: parsePlgText(new TextDecoder().decode(buf), file.name) };
 
-  // 40–80+. Assimp WebAssembly C++ Engine Formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, .ac, .ase, .cob, .lxo, .ogex, .sib, etc.)
+  // 40–44. Industrial CAD via OpenCASCADE WASM (.step / .stp / .iges / .igs / .brep)
+  if ((CAD_EXTENSIONS as readonly string[]).includes(ext)) {
+    return { mesh: await parseCadFile(bytes, file.name, ext) };
+  }
+
+  // 45–49. LiDAR & 3D Scan Point Clouds (.las / .laz / .pcd / .xyz / .pts)
+  if (ext === '.las') return { mesh: parseLasFile(bytes, file.name) };
+  if (ext === '.laz') return { mesh: await parseLazFile(bytes, file.name) };
+  if (ext === '.pcd') return { mesh: parsePcdFile(buf, file.name) };
+  if (ext === '.xyz') return { mesh: await parseXyzFile(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.pts') return { mesh: parsePtsText(new TextDecoder().decode(buf), file.name) };
+
+  // 50–59. Boss-Level Game Modding Formats (.nif, .bsp, .vvd/.vtx/+Source .mdl, .gr2, .brres/.mdl0, .bmd/.bdl, .nsbmd)
+  if (ext === '.nif') return { mesh: parseNifFile(bytes, file.name) };
+  if (ext === '.bsp') return { mesh: parseBspFile(bytes, file.name) };
+  if (ext === '.brres' || ext === '.mdl0') return { mesh: parseMdl0OrBrresFile(bytes, file.name) };
+  if (ext === '.bmd' || ext === '.bdl') return { mesh: parseBmdFile(bytes, file.name) };
+  if (ext === '.nsbmd') return { mesh: parseNsbmdFile(bytes, file.name) };
+  if (ext === '.gr2') return { mesh: parseGr2File(bytes, file.name) };
+
+  // Valve Source Engine .mdl (v44-53) + companion .vvd & .vtx (or direct .vvd/.vtx drop)
+  if (ext === '.vvd' || ext === '.vtx' || (ext === '.mdl' && isSourceEngineMdl(bytes))) {
+    const stem = file.name
+      .replace(/\.(dx90|dx80|sw)\.vtx$/i, '')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase();
+
+    const findBySuffix = (suffixes: string[]): File | null => {
+      if (!companionMap) return null;
+      for (const sfx of suffixes) {
+        const direct = companionMap.get(`${stem}${sfx}`);
+        if (direct) return direct;
+      }
+      for (const [, cf] of companionMap) {
+        const low = cf.name.toLowerCase();
+        if (suffixes.some((sfx) => low.endsWith(sfx))) return cf;
+      }
+      return null;
+    };
+
+    const vvdFile = ext === '.vvd' ? file : findBySuffix(['.vvd']);
+    const vtxFile = ext === '.vtx' ? file : findBySuffix(['.dx90.vtx', '.dx80.vtx', '.sw.vtx', '.vtx']);
+
+    if (vvdFile) {
+      const vvdBytes = vvdFile === file ? bytes : new Uint8Array(await vvdFile.arrayBuffer());
+      const vtxBytes = vtxFile
+        ? vtxFile === file
+          ? bytes
+          : new Uint8Array(await vtxFile.arrayBuffer())
+        : null;
+      return { mesh: parseSourceVvdVtx(vvdBytes, vtxBytes, file.name) };
+    }
+    if (ext === '.vtx') {
+      throw new Error(
+        `Source Engine "${file.name}" needs its companion .vvd vertex file — drop the .mdl + .vvd + .vtx together (or inside a .gma / .zip).`,
+      );
+    }
+  }
+
+  // 60–100+. Assimp WebAssembly C++ Engine Formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, .ac, .ase, .cob, .lxo, .ogex, .sib, etc.)
   if ((ASSIMP_EXTENSIONS as readonly string[]).includes(ext)) {
     const prettyName =
       ext === '.blend'
@@ -962,7 +1088,7 @@ function isDiffuseName(name: string): boolean {
   );
 }
 
-// Prefer richer model formats if a ZIP contains multiple models (and keep generic .json/.xml last so metadata never beats a real model)
+// Prefer richer model formats if an archive contains multiple models (and keep companion .vvd/.vtx & generic .json/.xml last)
 function modelPriority(ext: string): number {
   const order = [
     '.glb',
@@ -971,6 +1097,19 @@ function modelPriority(ext: string): number {
     '.fmdl',
     '.mview',
     '.blend',
+    '.nif',
+    '.step',
+    '.stp',
+    '.iges',
+    '.igs',
+    '.brep',
+    '.brres',
+    '.mdl0',
+    '.bmd',
+    '.bdl',
+    '.nsbmd',
+    '.gr2',
+    '.mdl',
     '.fbx',
     '.obj',
     '.dae',
@@ -979,15 +1118,22 @@ function modelPriority(ext: string): number {
     '.psk',
     '.pskx',
     '.dff',
+    '.bsp',
     '.3ds',
     '.x',
     '.smd',
     '.3mf',
     '.ply',
     '.stl',
+    '.las',
+    '.laz',
+    '.pcd',
+    '.xyz',
+    '.pts',
   ];
   const idx = order.indexOf(ext);
   if (idx >= 0) return idx;
+  if (ext === '.vvd' || ext === '.vtx') return 900;
   if (ext === '.json' || ext === '.xml') return 999;
   return 99;
 }

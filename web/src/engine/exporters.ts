@@ -44,7 +44,24 @@ export async function exportMeshToGlb(
       ? mesh.normals
       : computeSmoothNormals(mesh.positions, mesh.indices);
   const nrmF32 = new Float32Array(n * 3);
-  for (let i = 0; i < n * 3; i++) nrmF32[i] = norms[i];
+  for (let i = 0; i < n; i++) {
+    let nx = norms[i * 3];
+    let ny = norms[i * 3 + 1];
+    let nz = norms[i * 3 + 2];
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    } else {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+    nrmF32[i * 3] = nx;
+    nrmF32[i * 3 + 1] = ny;
+    nrmF32[i * 3 + 2] = nz;
+  }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(posF32, 3));

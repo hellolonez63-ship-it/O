@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Copy, Smartphone, X } from 'lucide-react';
-import { FORMAT_CATEGORY_SUMMARY, MODEL_EXTENSIONS, TEXTURE_EXTENSIONS } from '../engine/importers';
+import { ARCHIVE_EXTENSIONS, FORMAT_CATEGORY_SUMMARY, MODEL_EXTENSIONS, TEXTURE_EXTENSIONS } from '../engine/importers';
 
 interface InstallGuideModalProps {
   open: boolean;
@@ -100,7 +100,7 @@ export const InstallGuideModal: React.FC<InstallGuideModalProps> = ({ open, onCl
 
           <div>
             <h4 className="text-xs font-semibold uppercase tracking-wider text-pitch-400 mb-1.5">
-              3. Supported Formats ({MODEL_EXTENSIONS.length} 3D Formats + {TEXTURE_EXTENSIONS.length} Texture Formats + .ZIP — 100% In-Browser)
+              3. Supported Formats ({MODEL_EXTENSIONS.length} 3D/CAD/Scan + {TEXTURE_EXTENSIONS.length} Texture + {ARCHIVE_EXTENSIONS.length} Archive Formats — 100% In-Browser)
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
               {FORMAT_CATEGORY_SUMMARY.map((cat) => (
