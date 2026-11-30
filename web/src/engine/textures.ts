@@ -2,6 +2,7 @@ import * as pako from 'pako';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
+import { decodeAstc, decodeNut, decodePvr, decodeSgi, decodeTpl, decodeVtf } from './consoleTextures';
 import { decodeDds, decodeDxt1, decodeDxt3, decodeDxt5, decodeTga } from './dds';
 import { parseFtexFile, parseTxdFile } from './gameFormats';
 import type { RgbaImage } from './types';
@@ -422,6 +423,45 @@ export async function decodeImageFile(file: File): Promise<RgbaImage> {
   const lower = file.name.toLowerCase();
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
+
+  // Pro & Console Texture Decoders (.vtf, .tpl, .pvr, .astc, .sgi/.rgb, .nut)
+  if (
+    lower.endsWith('.vtf') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x56 && bytes[1] === 0x54 && bytes[2] === 0x46 && bytes[3] === 0x00)
+  ) {
+    return decodeVtf(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.tpl') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x00 && bytes[1] === 0x20 && bytes[2] === 0xaf && bytes[3] === 0x30)
+  ) {
+    return decodeTpl(bytes, file.name);
+  }
+  if (lower.endsWith('.pvr')) {
+    return decodePvr(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.astc') ||
+    (bytes.byteLength >= 4 && bytes[0] === 0x13 && bytes[1] === 0xab && bytes[2] === 0xa1 && bytes[3] === 0x5c)
+  ) {
+    return decodeAstc(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.sgi') ||
+    lower.endsWith('.rgb') ||
+    (bytes.byteLength >= 512 && bytes[0] === 0x01 && bytes[1] === 0xda && (bytes[2] === 0 || bytes[2] === 1))
+  ) {
+    return decodeSgi(bytes, file.name);
+  }
+  if (
+    lower.endsWith('.nut') ||
+    (bytes.byteLength >= 4 &&
+      bytes[0] === 0x4e &&
+      bytes[1] === 0x54 &&
+      (bytes[2] === 0x50 || bytes[2] === 0x57))
+  ) {
+    return decodeNut(bytes, file.name);
+  }
 
   // Check Khronos KTX1 / KTX2 magic or extension
   if (

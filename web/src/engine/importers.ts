@@ -63,7 +63,41 @@ import {
   parseXyzFile,
   POINT_CLOUD_EXTENSIONS,
 } from './pointClouds';
+import {
+  parse3dsBchOrCgfx,
+  parse3dsMaxPreview,
+  parseBattlefrontMsh,
+  parseBethesdaMaterial,
+  parseBethesdaMaterialStandalone,
+  parseBfresFile,
+  parseCapcomModOrGmd,
+  parseCinema4d,
+  parseEaLegacyModel,
+  parseHkxFile,
+  parseMd5Anim,
+  parseN64F3dex2,
+  parseNamcoNud,
+  parsePs1Tmd,
+  parsePsaFile,
+  parsePspGmo,
+  parseQuakeMap,
+  parseRageYdr,
+  parseSegaNinja,
+  parseUnrealUpk,
+  RETRO_CONSOLE_EXTENSIONS,
+} from './retroConsoleFormats';
 import { isRx3TexturesFile, readRx3Model, readRx3Textures } from './rx3';
+import {
+  parseAscGrid,
+  parseCityJson,
+  parseDemFile,
+  parseGmlFile,
+  parseHgtFile,
+  parseNiftiFile,
+  parseNrrdFile,
+  parseVtuFile,
+  TERRAIN_MEDICAL_EXTENSIONS,
+} from './terrainMedical';
 import { decodeImageFile, extractImageFromHtmlSource } from './textures';
 import type { MeshData, RgbaImage, Rx3ParsedModel, Rx3ParsedTextures } from './types';
 
@@ -123,6 +157,10 @@ export const MODEL_EXTENSIONS = [
   ...CUSTOM_GAME_EXTENSIONS,
   // Boss-level game modding formats (.nif, .bsp, .vvd, .vtx, .gr2, .brres, .mdl0, .bmd, .bdl, .nsbmd)
   ...BOSS_GAME_EXTENSIONS,
+  // Advanced game engines & retro console ROMs (.bfres, .mod, .gmd, .nud, .msh, .ydr, .tmd, .gmo, .f3dex2, .dl, .bch, .cgfx, .map, .hkx, .upk, .u, .bgsm, .bgem, .md5anim, .psa, .nj, .xj, .ebm, .o, .c4d, .max)
+  ...RETRO_CONSOLE_EXTENSIONS,
+  // Terrain, GIS, Medical Volumes & VTK Unstructured (.hgt, .asc, .dem, .cityjson, .gml, .vtu, .nrrd, .nii, .nii.gz)
+  ...TERRAIN_MEDICAL_EXTENSIONS,
   // Industrial CAD via OpenCASCADE WASM (.step, .stp, .iges, .igs, .brep)
   ...CAD_EXTENSIONS,
   // LiDAR & 3D Scan Point Clouds (.las, .laz, .pcd, .xyz, .pts)
@@ -142,6 +180,13 @@ export const TEXTURE_EXTENSIONS = [
   '.dds',
   '.ktx',
   '.ktx2',
+  '.vtf',
+  '.tpl',
+  '.pvr',
+  '.astc',
+  '.sgi',
+  '.rgb',
+  '.nut',
   '.ftex',
   '.txd',
   '.tga',
@@ -156,20 +201,20 @@ export const TEXTURE_EXTENSIONS = [
 
 export const FORMAT_CATEGORY_SUMMARY = [
   {
-    title: 'Modern & Boss-Level Game Engines',
-    formats: '.rx3, .fmdl, .ftex, .mview, .blend, .nif, .bsp, .mdl/.vvd/.vtx, .gr2, .brres, .mdl0, .bmd, .bdl, .nsbmd, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .psk, .pskx, .dff, .txd, .rwx',
+    title: 'Modern, Console & Boss-Level Game Engines',
+    formats: '.rx3, .fmdl, .mview, .blend, .nif, .bgsm/.bgem, .bsp, .map, .mdl/.vvd/.vtx, .gr2, .hkx, .upk/.u, .bfres, .brres, .mdl0, .bmd/.bdl, .nsbmd, .bch/.cgfx, .f3dex2/.dl, .tmd, .gmo, .mod/.gmd, .nud, .msh, .ydr, .nj/.xj, .ebm/.o, .glb, .gltf, .vrm, .fbx, .obj, .dae, .usdz, .psk/.psa, .dff, .c4d, .max',
   },
   {
-    title: 'CAD (OpenCASCADE WASM) & LiDAR Scans',
-    formats: '.step, .stp, .iges, .igs, .brep, .las, .laz, .pcd, .xyz, .pts, .stl, .ply, .3mf, .amf, .vtk, .vtp, .off, .dxf',
+    title: 'CAD (OpenCASCADE WASM), LiDAR, GIS & Medical',
+    formats: '.step, .stp, .iges, .igs, .brep, .las, .laz, .pcd, .xyz, .pts, .hgt, .asc, .dem, .cityjson, .gml, .nrrd, .nii/.nii.gz, .stl, .ply, .3mf, .amf, .vtk, .vtp, .vtu, .off, .dxf',
   },
   {
     title: 'Assimp WASM & Classic 3D Formats',
-    formats: '.3ds, .ase, .ask, .wrl, .vrml, .x, .smd, .vta, .md2, .md3, .md5mesh, .mdc, .iqm, .ms3d, .b3d, .ac, .ac3d, .cob, .scn, .lwo, .lws, .lxo, .ndo, .nff, .ogex, .pk3, .q3o, .sib, .vox, .pmd, .pmx, .mqo, .babylon, .x3d, .irrmesh, .raw, .smf, .gts, .iv, .ascii, .tri, .geo, .plg',
+    formats: '.3ds, .ase, .ask, .wrl, .vrml, .x, .smd, .vta, .md2, .md3, .md5mesh, .md5anim, .mdc, .iqm, .ms3d, .b3d, .ac, .ac3d, .cob, .scn, .lwo, .lws, .lxo, .ndo, .nff, .ogex, .pk3, .q3o, .sib, .vox, .pmd, .pmx, .mqo, .babylon, .x3d, .irrmesh, .raw, .smf, .gts, .iv, .ascii, .tri, .geo, .plg',
   },
   {
-    title: 'Game Archives & Textures (Auto-Unpack)',
-    formats: '.zip, .big (EA FIFA), .gma (GMod), .cpk & .afs (CRI/PES), .png, .jpg, .webp, .avif, .dds, .ktx, .ktx2, .ftex, .txd, .tga, .tif/.tiff, .hdr, .exr, .bmp, .gif, .svg, *_textures.rx3',
+    title: 'Game Archives & Console Textures (Auto-Unpack)',
+    formats: '.zip, .vpk, .bsa, .ba2, .img, .szs (Yaz0), .arc (U8/MT), .pak, .wad, .mpq, .big, .gma, .cpk, .afs, .fpk/.pck · .vtf, .tpl, .pvr, .astc, .sgi/.rgb, .nut, .dds, .ktx/.ktx2, .ftex, .txd, .tga, .tif, .hdr, .exr, .png, .webp, .avif',
   },
 ] as const;
 
@@ -178,12 +223,15 @@ export const ALL_ACCEPT_ATTR = [
   ...MODEL_EXTENSIONS,
   '.mtl',
   '.bin',
+  '.dir',
   ...TEXTURE_EXTENSIONS,
 ].join(',');
 
 export function getExtension(filename: string): string {
-  const idx = filename.lastIndexOf('.');
-  return idx >= 0 ? filename.slice(idx).toLowerCase() : '';
+  const low = filename.toLowerCase();
+  if (low.endsWith('.nii.gz')) return '.nii.gz';
+  const idx = low.lastIndexOf('.');
+  return idx >= 0 ? low.slice(idx) : '';
 }
 
 function baseNameOf(path: string): string {
@@ -257,7 +305,43 @@ export async function expandDroppedFiles(
     } else if ((GAME_ARCHIVE_EXTENSIONS as readonly string[]).includes(ext) && depth < 2) {
       try {
         const archiveBytes = new Uint8Array(await f.arrayBuffer());
-        const entries = extractGameArchive(archiveBytes, f.name);
+        // CryEngine / generic ZIP-based .pak archives start with PK\x03\x04 — unpack via JSZip
+        if (
+          ext === '.pak' &&
+          archiveBytes.byteLength >= 4 &&
+          archiveBytes[0] === 0x50 &&
+          archiveBytes[1] === 0x4b &&
+          archiveBytes[2] === 0x03 &&
+          archiveBytes[3] === 0x04
+        ) {
+          const zip = await JSZip.loadAsync(archiveBytes);
+          unpackedZips.push(f.name);
+          const extracted: File[] = [];
+          for (const entry of Object.values(zip.files)) {
+            if (entry.dir) continue;
+            const relPath = entry.name.replace(/\\/g, '/');
+            const bname = baseNameOf(relPath);
+            if (!bname) continue;
+            const blob = await entry.async('blob');
+            const extractedFile = new File([blob], bname, { type: blob.type });
+            registerCompanion(relPath, extractedFile);
+            extracted.push(extractedFile);
+          }
+          outFiles.push(...extracted);
+          continue;
+        }
+
+        // Gather companion buffers (e.g. *_000.vpk for *_dir.vpk, or .dir for GTA VER1 .img)
+        const companionBytes = new Map<string, Uint8Array>();
+        for (const other of inputFiles) {
+          if (other === f) continue;
+          const oLow = other.name.toLowerCase();
+          if (oLow.endsWith('.dir') || /_\d{3}\.vpk$/.test(oLow)) {
+            companionBytes.set(other.name, new Uint8Array(await other.arrayBuffer()));
+          }
+        }
+
+        const entries = extractGameArchive(archiveBytes, f.name, companionBytes);
         unpackedZips.push(f.name);
         const extracted: File[] = [];
         for (const entry of entries) {
@@ -1050,6 +1134,48 @@ async function loadViaAssimpWasm(
     }
   }
 
+  // 55–59. Terrain, GIS, Medical Volumes & VTK Unstructured (.hgt, .asc, .dem, .cityjson, .gml, .vtu, .nrrd, .nii, .nii.gz)
+  if (ext === '.hgt') return { mesh: parseHgtFile(new Uint8Array(buf), file.name) };
+  if (ext === '.asc') return { mesh: parseAscGrid(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.dem') return { mesh: parseDemFile(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.cityjson') return { mesh: parseCityJson(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.gml') return { mesh: parseGmlFile(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.vtu') return { mesh: parseVtuFile(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.nrrd') return { mesh: parseNrrdFile(new Uint8Array(buf), file.name) };
+  if (ext === '.nii' || ext === '.nii.gz') return { mesh: parseNiftiFile(new Uint8Array(buf), file.name) };
+
+  // 60–85. Advanced Game Engine & Retro Console ROM Parsers
+  if (ext === '.map') return { mesh: parseQuakeMap(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.md5anim') return { mesh: parseMd5Anim(new TextDecoder().decode(buf), file.name) };
+  if (ext === '.psa') return { mesh: parsePsaFile(new Uint8Array(buf), file.name) };
+  if (ext === '.bgsm' || ext === '.bgem') return { mesh: parseBethesdaMaterialStandalone(new Uint8Array(buf), file.name) };
+  if (ext === '.hkx') return { mesh: parseHkxFile(new Uint8Array(buf), file.name) };
+  if (ext === '.upk' || ext === '.u') return { mesh: parseUnrealUpk(new Uint8Array(buf), file.name) };
+  if (ext === '.tmd') return { mesh: parsePs1Tmd(new Uint8Array(buf), file.name) };
+  if (ext === '.gmo') return { mesh: parsePspGmo(new Uint8Array(buf), file.name) };
+  if (ext === '.f3dex2' || ext === '.dl') {
+    let compBuf: Uint8Array | undefined;
+    if (companionMap) {
+      for (const [k, cf] of companionMap) {
+        if (k.endsWith('.vtx') || k.endsWith('.bin')) {
+          compBuf = new Uint8Array(await cf.arrayBuffer());
+          break;
+        }
+      }
+    }
+    return { mesh: parseN64F3dex2(new Uint8Array(buf), file.name, compBuf) };
+  }
+  if (ext === '.bfres') return { mesh: parseBfresFile(new Uint8Array(buf), file.name) };
+  if (ext === '.bch' || ext === '.cgfx') return { mesh: parse3dsBchOrCgfx(new Uint8Array(buf), file.name) };
+  if (ext === '.mod' || ext === '.gmd') return { mesh: parseCapcomModOrGmd(new Uint8Array(buf), file.name) };
+  if (ext === '.nud') return { mesh: parseNamcoNud(new Uint8Array(buf), file.name) };
+  if (ext === '.msh') return { mesh: parseBattlefrontMsh(new Uint8Array(buf), file.name) };
+  if (ext === '.nj' || ext === '.xj') return { mesh: parseSegaNinja(new Uint8Array(buf), file.name) };
+  if (ext === '.ebm' || ext === '.o') return { mesh: parseEaLegacyModel(new Uint8Array(buf), file.name) };
+  if (ext === '.ydr') return { mesh: parseRageYdr(new Uint8Array(buf), file.name) };
+  if (ext === '.c4d') return { mesh: parseCinema4d(new Uint8Array(buf), file.name) };
+  if (ext === '.max') return { mesh: parse3dsMaxPreview(new Uint8Array(buf), file.name) };
+
   // 60–100+. Assimp WebAssembly C++ Engine Formats (.blend, .x, .smd, .mdl, .md3, .md5mesh, .dxf, .b3d, .ms3d, .ac, .ase, .cob, .lxo, .ogex, .sib, etc.)
   if ((ASSIMP_EXTENSIONS as readonly string[]).includes(ext)) {
     // .zgl is gzip/zlib-compressed .xgl; inflate to .xgl so Assimp WASM imports it reliably
@@ -1157,6 +1283,16 @@ function modelPriority(ext: string): number {
     '.bmd',
     '.bdl',
     '.nsbmd',
+    '.bfres',
+    '.bch',
+    '.cgfx',
+    '.mod',
+    '.gmd',
+    '.nud',
+    '.msh',
+    '.ydr',
+    '.tmd',
+    '.gmo',
     '.gr2',
     '.mdl',
     '.fbx',
@@ -1168,10 +1304,12 @@ function modelPriority(ext: string): number {
     '.pskx',
     '.dff',
     '.bsp',
+    '.map',
     '.3ds',
     '.x',
     '.smd',
     '.3mf',
+    '.amf',
     '.ply',
     '.stl',
     '.las',
@@ -1182,7 +1320,7 @@ function modelPriority(ext: string): number {
   ];
   const idx = order.indexOf(ext);
   if (idx >= 0) return idx;
-  if (ext === '.vvd' || ext === '.vtx') return 900;
+  if (ext === '.vvd' || ext === '.vtx' || ext === '.bgsm' || ext === '.bgem' || ext === '.md5anim' || ext === '.psa') return 900;
   if (ext === '.json' || ext === '.xml') return 999;
   return 99;
 }
@@ -1242,9 +1380,35 @@ export async function classifyDroppedFiles(rawFiles: File[]): Promise<Classified
       ? textureCandidates.filter((tf) => getExtension(tf.name) !== '.txd')
       : textureCandidates;
 
+  // If Bethesda .bgsm/.bgem material descriptor was dropped alongside .nif + .dds, honor its diffuse/normal paths first
+  if (modelExt === '.nif') {
+    const matFile = modelCandidates.find((f) => {
+      const e = getExtension(f.name);
+      return e === '.bgsm' || e === '.bgem';
+    });
+    if (matFile) {
+      try {
+        const matInfo = parseBethesdaMaterial(new Uint8Array(await matFile.arrayBuffer()));
+        if (matInfo?.diffusePath) {
+          const dBase = baseNameOf(matInfo.diffusePath).toLowerCase();
+          const match = filteredTextureCandidates.find((tf) => tf.name.toLowerCase() === dBase);
+          if (match) res.colorFile = match;
+        }
+        if (matInfo?.normalPath) {
+          const nBase = baseNameOf(matInfo.normalPath).toLowerCase();
+          const match = filteredTextureCandidates.find((tf) => tf.name.toLowerCase() === nBase);
+          if (match) res.normalFile = match;
+        }
+      } catch {
+        // Fallback to filename heuristics below
+      }
+    }
+  }
+
   // Classify image textures by filename heuristics
   const remaining: File[] = [];
   for (const tf of filteredTextureCandidates) {
+    if (tf === res.colorFile || tf === res.normalFile) continue;
     if (!res.normalFile && isNormalName(tf.name)) {
       res.normalFile = tf;
     } else if (!res.colorFile && isDiffuseName(tf.name)) {

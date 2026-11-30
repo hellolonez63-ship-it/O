@@ -402,7 +402,7 @@ export const BatchConverterView: React.FC = () => {
             ) : (
               <Plus className="w-4 h-4 text-pitch-400" />
             )}
-            <span>Add .ZIP/.BIG/.CPK/.GMA archives, 3D/CAD/LiDAR models (108+ formats), or textures</span>
+            <span>Add .ZIP/.VPK/.BSA/.BA2/.IMG/.SZS/.BIG/.CPK archives, 3D/CAD/GIS/Medical models (140+ formats), or console textures</span>
           </button>
           <input
             ref={fileInputRef}
