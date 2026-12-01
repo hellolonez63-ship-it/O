@@ -193,7 +193,19 @@ export function decodeTpl(bytes: Uint8Array, sourceName: string): RgbaImage {
   if (!width || !height || dataOff >= bytes.byteLength) {
     throw new Error(`Invalid TPL dimensions ${width}x${height} in "${sourceName}"`);
   }
+  const { rgba, fmtName } = decodeGxTexture(bytes, dataOff, width, height, fmt, sourceName);
+  return { width, height, data: rgba, name: sourceName, sourceFormat: `Nintendo TPL (${fmtName})` };
+}
 
+export function decodeGxTexture(
+  bytes: Uint8Array,
+  dataOff: number,
+  width: number,
+  height: number,
+  fmt: number,
+  sourceName: string,
+): { rgba: Uint8ClampedArray; fmtName: string } {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const rgba = new Uint8ClampedArray(width * height * 4);
   const setPx = (x: number, y: number, r: number, g: number, b: number, a: number) => {
     if (x < 0 || y < 0 || x >= width || y >= height) return;
@@ -376,10 +388,10 @@ export function decodeTpl(bytes: Uint8Array, sourceName: string): RgbaImage {
       }
     }
   } else {
-    throw new Error(`Unsupported TPL GX texture format ${fmt} in "${sourceName}"`);
+    throw new Error(`Unsupported GX texture format ${fmt} in "${sourceName}"`);
   }
 
-  return { width, height, data: rgba, name: sourceName, sourceFormat: `Nintendo TPL (${fmtName})` };
+  return { rgba, fmtName };
 }
 
 // ============================================================================

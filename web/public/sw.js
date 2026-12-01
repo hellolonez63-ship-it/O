@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rx3-studio-v5';
+const CACHE_NAME = 'rx3-studio-v6';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

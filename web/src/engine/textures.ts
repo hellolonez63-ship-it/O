@@ -4,6 +4,51 @@ import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { TIFFLoader } from 'three/examples/jsm/loaders/TIFFLoader.js';
 import { decodeAstc, decodeNut, decodePvr, decodeSgi, decodeTpl, decodeVtf } from './consoleTextures';
 import { decodeDds, decodeDxt1, decodeDxt3, decodeDxt5, decodeTga } from './dds';
+import {
+  decodeBlp,
+  decodeBntx,
+  decodeBti,
+  decodeCtpk,
+  decodeDtx,
+  decodeFsh,
+  decodeGim,
+  decodeGvr,
+  decodeIffOrLbm,
+  decodeIwi,
+  decodePcx,
+  decodePkm,
+  decodeSpr,
+  decodeTex0,
+  decodeTexContainer,
+  decodeTim,
+  decodeTm2,
+  decodeUtx,
+  decodeWalOrMip,
+  decodeXnb,
+  decodeXvr,
+} from './extraGameTextures';
+import {
+  decodeAseprite,
+  decodeCineon,
+  decodeDicom,
+  decodeDpx,
+  decodeFarbfeld,
+  decodeFits,
+  decodeIcns,
+  decodeIcoOrCur,
+  decodeNetpbm,
+  decodePfm,
+  decodePsdOrPsb,
+  decodeQoi,
+  decodeRadianceOrSoftimagePic,
+  decodeSgiAlias,
+  decodeSunRaster,
+  decodeWbmp,
+  decodeXbm,
+  decodeXcf,
+  decodeXpm,
+  extractMergedPngFromZipDoc,
+} from './extraProTextures';
 import { parseFtexFile, parseTxdFile } from './gameFormats';
 import type { RgbaImage } from './types';
 
@@ -462,6 +507,67 @@ export async function decodeImageFile(file: File): Promise<RgbaImage> {
   ) {
     return decodeNut(bytes, file.name);
   }
+
+  // Extra Game, Console & Retro Modding Textures (23)
+  if (lower.endsWith('.fsh')) return decodeFsh(bytes, file.name);
+  if (lower.endsWith('.pkm')) return decodePkm(bytes, file.name);
+  if (lower.endsWith('.blp')) return decodeBlp(bytes, file.name);
+  if (lower.endsWith('.iwi')) return decodeIwi(bytes, file.name);
+  if (lower.endsWith('.xnb')) return decodeXnb(bytes, file.name);
+  if (lower.endsWith('.tex')) return decodeTexContainer(bytes, file.name);
+  if (lower.endsWith('.bti')) return decodeBti(bytes, file.name);
+  if (lower.endsWith('.tex0')) return decodeTex0(bytes, file.name);
+  if (lower.endsWith('.bntx')) return decodeBntx(bytes, file.name);
+  if (lower.endsWith('.ctpk')) return decodeCtpk(bytes, file.name);
+  if (lower.endsWith('.gim')) return decodeGim(bytes, file.name);
+  if (lower.endsWith('.tim')) return decodeTim(bytes, file.name);
+  if (lower.endsWith('.tm2')) return decodeTm2(bytes, file.name);
+  if (lower.endsWith('.utx')) return decodeUtx(bytes, file.name);
+  if (lower.endsWith('.spr')) return decodeSpr(bytes, file.name);
+  if (lower.endsWith('.wal') || lower.endsWith('.mip')) return decodeWalOrMip(bytes, file.name);
+  if (lower.endsWith('.pcx')) return decodePcx(bytes, file.name);
+  if (lower.endsWith('.lbm') || lower.endsWith('.iff')) return decodeIffOrLbm(bytes, file.name);
+  if (lower.endsWith('.gvr')) return decodeGvr(bytes, file.name);
+  if (lower.endsWith('.xvr')) return decodeXvr(bytes, file.name);
+  if (lower.endsWith('.dtx')) return decodeDtx(bytes, file.name);
+
+  // Extra VFX, HDR, Scientific, Creative Suite, Icons & Netpbm/Classic Bitmaps (32)
+  const decodeEmbeddedPng = (pngBytes: Uint8Array, name: string) =>
+    decodeBrowserImageBlob(new Blob([pngBytes.slice().buffer as ArrayBuffer], { type: 'image/png' }), name);
+  if (lower.endsWith('.pfm')) return decodePfm(bytes, file.name);
+  if (lower.endsWith('.dpx')) return decodeDpx(bytes, file.name);
+  if (lower.endsWith('.cin')) return decodeCineon(bytes, file.name);
+  if (lower.endsWith('.pic') || lower.endsWith('.rgbe') || lower.endsWith('.xyze')) {
+    return decodeRadianceOrSoftimagePic(bytes, file.name);
+  }
+  if (lower.endsWith('.fits') || lower.endsWith('.fit')) return decodeFits(bytes, file.name);
+  if (lower.endsWith('.dcm')) return decodeDicom(bytes, file.name);
+  if (lower.endsWith('.rgba') || lower.endsWith('.bw')) return decodeSgiAlias(bytes, file.name);
+  if (lower.endsWith('.qoi')) return decodeQoi(bytes, file.name);
+  if (lower.endsWith('.psd') || lower.endsWith('.psb')) return decodePsdOrPsb(bytes, file.name);
+  if (lower.endsWith('.xcf')) return decodeXcf(bytes, file.name);
+  if (lower.endsWith('.aseprite')) return decodeAseprite(bytes, file.name);
+  if (lower.endsWith('.ora') || lower.endsWith('.kra')) {
+    return extractMergedPngFromZipDoc(bytes, file.name, decodeEmbeddedPng);
+  }
+  if (lower.endsWith('.ico') || lower.endsWith('.cur')) {
+    return decodeIcoOrCur(bytes, file.name, decodeEmbeddedPng);
+  }
+  if (lower.endsWith('.icns')) return decodeIcns(bytes, file.name, decodeEmbeddedPng);
+  if (lower.endsWith('.ff')) return decodeFarbfeld(bytes, file.name);
+  if (
+    lower.endsWith('.ppm') ||
+    lower.endsWith('.pgm') ||
+    lower.endsWith('.pbm') ||
+    lower.endsWith('.pam') ||
+    lower.endsWith('.pnm')
+  ) {
+    return decodeNetpbm(bytes, file.name);
+  }
+  if (lower.endsWith('.xbm')) return decodeXbm(bytes, file.name);
+  if (lower.endsWith('.xpm')) return decodeXpm(bytes, file.name);
+  if (lower.endsWith('.ras') || lower.endsWith('.sun')) return decodeSunRaster(bytes, file.name);
+  if (lower.endsWith('.wbmp')) return decodeWbmp(bytes, file.name);
 
   // Check Khronos KTX1 / KTX2 magic or extension
   if (
